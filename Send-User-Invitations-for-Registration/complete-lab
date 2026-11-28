@@ -1,0 +1,666 @@
+Lab: Send User Invitations for Registration
+Objectives
+By the end of this lab, students will be able to:
+
+Implement secure user invitation workflows using token-based authentication
+Generate single-use invitation tokens with expiration mechanisms
+Create registration endpoints that validate invitation tokens before allowing account creation
+Build a functional frontend registration form that correctly maps to backend API fields
+Understand security best practices for user invitation systems (single-use tokens, expiration, revocation)
+Prerequisites
+Before starting this lab, students should have:
+
+Basic understanding of REST API concepts and HTTP methods
+Familiarity with Node.js and Express.js framework
+Basic knowledge of MongoDB document structures
+Understanding of JWT tokens and authentication concepts
+Experience with command-line interface operations
+This lab is performed entirely in an isolated, self-owned practice environment (a local machine or lab VM). No real email delivery or production credentials are required or used; email sending is simulated with a logging stub so the workflow can be verified without external services.
+
+Install the required tools before starting:
+
+node --version
+npm --version
+mongod --version
+If Node.js or MongoDB are not installed, install them using your platform's standard package manager (for example apt install nodejs mongodb-org, brew install node mongodb-community, or the official installers). Make sure MongoDB is running locally before starting Task 1:
+
+mongod --dbpath /tmp/invitation-lab-db --port 27017 &
+Task 1: Build the Invitation Token System
+Subtask 1.1: Set Up the Project
+mkdir user-invitation-system
+cd user-invitation-system
+npm init -y
+npm install express mongoose jsonwebtoken dotenv
+npm install --save-dev nodemon
+Create the environment configuration file:
+
+nano .env
+PORT=3000
+MONGODB_URI=mongodb://localhost:27017/invitation_system
+JWT_SECRET=lab_practice_secret_change_in_production
+JWT_INVITATION_EXPIRY=24h
+BASE_URL=http://localhost:3000
+INVITATION_EXPIRY_HOURS=24
+Deliverable: A project directory containing package.json, node_modules, and .env. Running cat .env should show the six configuration keys above.
+
+Subtask 1.2: Create the Data Models
+mkdir models
+nano models/User.js
+const mongoose = require('mongoose');
+
+const userSchema = new mongoose.Schema({
+  email: {
+    type: String,
+    required: true,
+    unique: true,
+    lowercase: true,
+    trim: true
+  },
+  firstName: {
+    type: String,
+    required: true,
+    trim: true
+  },
+  lastName: {
+    type: String,
+    required: true,
+    trim: true
+  },
+  passwordHash: {
+    type: String,
+    required: true
+  },
+  role: {
+    type: String,
+    enum: ['admin', 'user', 'manager'],
+    default: 'user'
+  },
+  registeredAt: {
+    type: Date,
+    default: Date.now
+  }
+});
+
+module.exports = mongoose.model('User', userSchema);
+nano models/Invitation.js
+const mongoose = require('mongoose');
+
+const invitationSchema = new mongoose.Schema({
+  email: {
+    type: String,
+    required: true,
+    lowercase: true,
+    trim: true
+  },
+  token: {
+    type: String,
+    required: true,
+    unique: true
+  },
+  role: {
+    type: String,
+    enum: ['admin', 'user', 'manager'],
+    default: 'user'
+  },
+  status: {
+    type: String,
+    enum: ['pending', 'accepted', 'expired', 'revoked'],
+    default: 'pending'
+  },
+  expiresAt: {
+    type: Date,
+    required: true
+  },
+  acceptedAt: {
+    type: Date
+  },
+  createdAt: {
+    type: Date,
+    default: Date.now
+  }
+});
+
+invitationSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
+module.exports = mongoose.model('Invitation', invitationSchema);
+Deliverable: Two model files under models/. Both define a Mongoose schema and export a model with module.exports.
+
+Subtask 1.3: Create the Token Service
+mkdir services
+nano services/tokenService.js
+const jwt = require('jsonwebtoken');
+const crypto = require('crypto');
+const Invitation = require('../models/Invitation');
+
+class TokenService {
+
+  // Generate a signed JWT that identifies the invitation (short-lived proof of intent)
+  static generateInvitationJWT(email, role) {
+    return jwt.sign(
+      { email, role, type: 'invitation' },
+      process.env.JWT_SECRET,
+      {
+        expiresIn: process.env.JWT_INVITATION_EXPIRY,
+        issuer: 'invitation-system',
+        audience: 'user-registration'
+      }
+    );
+  }
+
+  static verifyInvitationJWT(jwtToken) {
+    return jwt.verify(jwtToken, process.env.JWT_SECRET, {
+      issuer: 'invitation-system',
+      audience: 'user-registration'
+    });
+  }
+
+  // Random, unguessable token stored in the database as the single-use identifier
+  static generateSecureToken() {
+    return crypto.randomBytes(32).toString('hex');
+  }
+
+  static async createInvitation(email, role = 'user') {
+    const existing = await Invitation.findOne({
+      email,
+      status: 'pending',
+      expiresAt: { $gt: new Date() }
+    });
+
+    if (existing) {
+      throw new Error('An active invitation already exists for this email');
+    }
+
+    const dbToken = this.generateSecureToken();
+    const jwtToken = this.generateInvitationJWT(email, role);
+
+    const expiresAt = new Date();
+    expiresAt.setHours(expiresAt.getHours() + parseInt(process.env.INVITATION_EXPIRY_HOURS, 10));
+
+    const invitation = new Invitation({
+      email,
+      token: dbToken,
+      role,
+      expiresAt
+    });
+
+    await invitation.save();
+
+    return {
+      invitation,
+      jwtToken,
+      invitationUrl: `${process.env.BASE_URL}/register?token=${jwtToken}&id=${dbToken}`
+    };
+  }
+
+  static async validateInvitation(jwtToken, invitationId) {
+    const decoded = this.verifyInvitationJWT(jwtToken);
+
+    const invitation = await Invitation.findOne({
+      token: invitationId,
+      email: decoded.email,
+      status: 'pending',
+      expiresAt: { $gt: new Date() }
+    });
+
+    if (!invitation) {
+      throw new Error('Invitation not found, already used, or expired');
+    }
+
+    return { invitation, decoded };
+  }
+}
+
+module.exports = TokenService;
+Deliverable: services/tokenService.js exports a class with createInvitation and validateInvitation. This service enforces two security properties: the JWT proves the token was issued by this server, and the database record enforces single-use (status flips to accepted once consumed) and expiration.
+
+Task 2: Expose Invitation and Registration Endpoints
+Subtask 2.1: Create the Invitation Controller and Route
+mkdir controllers
+nano controllers/invitationController.js
+const Invitation = require('../models/Invitation');
+const TokenService = require('../services/tokenService');
+
+class InvitationController {
+
+  // Send invitation (email delivery is stubbed with a console log for this lab)
+  static async sendInvitation(req, res) {
+    try {
+      const { email, role = 'user' } = req.body;
+
+      if (!email) {
+        return res.status(400).json({
+          success: false,
+          message: 'Email is required'
+        });
+      }
+
+      const result = await TokenService.createInvitation(email, role);
+
+      console.log(`[EMAIL STUB] Invitation link for ${email}: ${result.invitationUrl}`);
+
+      res.status(201).json({
+        success: true,
+        message: 'Invitation created successfully',
+        data: {
+          invitationId: result.invitation._id,
+          email,
+          role,
+          expiresAt: result.invitation.expiresAt,
+          invitationUrl: result.invitationUrl
+        }
+      });
+
+    } catch (error) {
+      res.status(400).json({
+        success: false,
+        message: error.message
+      });
+    }
+  }
+
+  static async listInvitations(req, res) {
+    try {
+      const invitations = await Invitation.find().sort({ createdAt: -1 });
+      res.json({
+        success: true,
+        data: invitations
+      });
+    } catch (error) {
+      res.status(500).json({
+        success: false,
+        message: 'Failed to retrieve invitations'
+      });
+    }
+  }
+
+  static async revokeInvitation(req, res) {
+    try {
+      const invitation = await Invitation.findByIdAndUpdate(
+        req.params.id,
+        { status: 'revoked' },
+        { new: true }
+      );
+
+      if (!invitation) {
+        return res.status(404).json({
+          success: false,
+          message: 'Invitation not found'
+        });
+      }
+
+      res.json({
+        success: true,
+        message: 'Invitation revoked successfully',
+        data: invitation
+      });
+    } catch (error) {
+      res.status(500).json({
+        success: false,
+        message: 'Failed to revoke invitation'
+      });
+    }
+  }
+}
+
+module.exports = InvitationController;
+Deliverable: controllers/invitationController.js with three static methods: sendInvitation, listInvitations, revokeInvitation.
+
+Subtask 2.2: Create the Registration Controller
+This controller exposes:
+
+GET /api/registration/validate - checks a token/id pair without consuming it
+POST /api/registration/complete - creates the user and marks the invitation accepted
+GET /register - serves the HTML registration form
+Note on field naming: the registration form below uses the name attributes firstName and lastName (camelCase) so they match the User schema and the JSON body expected by POST /api/registration/complete exactly. The visible field labels ("First Name", "Last Name") are just display text; the underlying field names are what the JavaScript handler sends to the API.
+
+nano controllers/registrationController.js
+const crypto = require('crypto');
+const User = require('../models/User');
+const TokenService = require('../services/tokenService');
+
+class RegistrationController {
+
+  static async validateInvitation(req, res) {
+    try {
+      const { token, id } = req.query;
+
+      if (!token || !id) {
+        return res.status(400).json({
+          success: false,
+          message: 'Token and invitation id are required'
+        });
+      }
+
+      const { invitation } = await TokenService.validateInvitation(token, id);
+
+      res.json({
+        success: true,
+        message: 'Invitation is valid',
+        data: {
+          email: invitation.email,
+          role: invitation.role,
+          expiresAt: invitation.expiresAt
+        }
+      });
+
+    } catch (error) {
+      res.status(400).json({
+        success: false,
+        message: error.message
+      });
+    }
+  }
+
+  static async completeRegistration(req, res) {
+    try {
+      const { token, id, firstName, lastName, password, confirmPassword } = req.body;
+
+      if (!token || !id || !firstName || !lastName || !password || !confirmPassword) {
+        return res.status(400).json({
+          success: false,
+          message: 'All fields are required'
+        });
+      }
+
+      if (password !== confirmPassword) {
+        return res.status(400).json({
+          success: false,
+          message: 'Passwords do not match'
+        });
+      }
+
+      if (password.length < 8) {
+        return res.status(400).json({
+          success: false,
+          message: 'Password must be at least 8 characters long'
+        });
+      }
+
+      const { invitation } = await TokenService.validateInvitation(token, id);
+
+      const existingUser = await User.findOne({ email: invitation.email });
+      if (existingUser) {
+        return res.status(409).json({
+          success: false,
+          message: 'User already exists'
+        });
+      }
+
+      // Simple salted hash for lab purposes (use bcrypt in production systems)
+      const salt = crypto.randomBytes(16).toString('hex');
+      const passwordHash = crypto
+        .pbkdf2Sync(password, salt, 100000, 64, 'sha512')
+        .toString('hex') + ':' + salt;
+
+      const newUser = new User({
+        email: invitation.email,
+        firstName,
+        lastName,
+        passwordHash,
+        role: invitation.role
+      });
+
+      await newUser.save();
+
+      invitation.status = 'accepted';
+      invitation.acceptedAt = new Date();
+      await invitation.save();
+
+      res.status(201).json({
+        success: true,
+        message: 'Registration completed successfully',
+        data: {
+          user: {
+            id: newUser._id,
+            email: newUser.email,
+            firstName: newUser.firstName,
+            lastName: newUser.lastName,
+            role: newUser.role
+          }
+        }
+      });
+
+    } catch (error) {
+      res.status(500).json({
+        success: false,
+        message: error.message || 'Registration failed'
+      });
+    }
+  }
+
+  static async getRegistrationForm(req, res) {
+    const { token, id } = req.query;
+
+    if (!token || !id) {
+      return res.status(400).send('<html><body><h1>Invalid invitation link</h1></body></html>');
+    }
+
+    try {
+      const { invitation } = await TokenService.validateInvitation(token, id);
+
+      res.send(`
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+            <meta charset="UTF-8">
+            <title>Complete Registration</title>
+            <style>
+                body { font-family: Arial, sans-serif; max-width: 500px; margin: 50px auto; padding: 20px; }
+                .form-group { margin-bottom: 15px; }
+                label { display: block; margin-bottom: 5px; font-weight: bold; }
+                input { width: 100%; padding: 10px; border: 1px solid #ddd; border-radius: 4px; }
+                button { background: #007bff; color: white; padding: 12px 30px; border: none; border-radius: 4px; cursor: pointer; }
+                button:hover { background: #0056b3; }
+                .info { background: #e7f3ff; padding: 15px; border-radius: 4px; margin-bottom: 20px; }
+                .error { color: red; margin-top: 10px; }
+                .success { color: green; margin-top: 10px; }
+            </style>
+        </head>
+        <body>
+            <h1>Complete Your Registration</h1>
+
+            <div class="info">
+                <p><strong>Email:</strong> ${invitation.email}</p>
+                <p><strong>Role:</strong> ${invitation.role}</p>
+            </div>
+
+            <form id="registrationForm">
+                <div class="form-group">
+                    <label for="firstName">First Name:</label>
+                    <input type="text" id="firstName" name="firstName" required>
+                </div>
+
+                <div class="form-group">
+                    <label for="lastName">Last Name:</label>
+                    <input type="text" id="lastName" name="lastName" required>
+                </div>
+
+                <div class="form-group">
+                    <label for="password">Password:</label>
+                    <input type="password" id="password" name="password" required minlength="8">
+                </div>
+
+                <div class="form-group">
+                    <label for="confirmPassword">Confirm Password:</label>
+                    <input type="password" id="confirmPassword" name="confirmPassword" required>
+                </div>
+
+                <button type="submit">Complete Registration</button>
+
+                <div id="message"></div>
+            </form>
+
+            <script>
+                const invitationToken = ${JSON.stringify(token)};
+                const invitationId = ${JSON.stringify(id)};
+
+                document.getElementById('registrationForm').addEventListener('submit', async (e) => {
+                    e.preventDefault();
+
+                    const messageDiv = document.getElementById('message');
+                    messageDiv.textContent = '';
+                    messageDiv.className = '';
+
+                    // Map form field names directly to the API's expected JSON keys
+                    // (firstName, lastName) so the frontend and backend schemas agree.
+                    const firstName = document.getElementById('firstName').value.trim();
+                    const lastName = document.getElementById('lastName').value.trim();
+                    const password = document.getElementById('password').value;
+                    const confirmPassword = document.getElementById('confirmPassword').value;
+
+                    if (password !== confirmPassword) {
+                        messageDiv.textContent = 'Passwords do not match';
+                        messageDiv.className = 'error';
+                        return;
+                    }
+
+                    try {
+                        const response = await fetch('/api/registration/complete', {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json'
+                            },
+                            body: JSON.stringify({
+                                token: invitationToken,
+                                id: invitationId,
+                                firstName,
+                                lastName,
+                                password,
+                                confirmPassword
+                            })
+                        });
+
+                        const result = await response.json();
+
+                        if (result.success) {
+                            messageDiv.textContent = 'Registration complete. You may now close this page.';
+                            messageDiv.className = 'success';
+                            document.getElementById('registrationForm').reset();
+                        } else {
+                            messageDiv.textContent = result.message || 'Registration failed';
+                            messageDiv.className = 'error';
+                        }
+                    } catch (err) {
+                        messageDiv.textContent = 'Network error: could not reach the server';
+                        messageDiv.className = 'error';
+                    }
+                });
+            </script>
+        </body>
+        </html>
+      `);
+
+    } catch (error) {
+      res.status(400).send(`<html><body><h1>Invalid or expired invitation</h1><p>${error.message}</p></body></html>`);
+    }
+  }
+}
+
+module.exports = RegistrationController;
+Deliverable: controllers/registrationController.js with three complete methods and a fully closed HTML/JavaScript template (all tags and braces balanced, submitRegistration logic complete through the fetch call and error handling).
+
+Subtask 2.3: Wire Up the Express Application
+nano server.js
+require('dotenv').config();
+const express = require('express');
+const mongoose = require('mongoose');
+
+const InvitationController = require('./controllers/invitationController');
+const RegistrationController = require('./controllers/registrationController');
+
+const app = express();
+app.use(express.json());
+
+// Invitation management endpoints
+app.post('/api/invitations', InvitationController.sendInvitation);
+app.get('/api/invitations', InvitationController.listInvitations);
+app.patch('/api/invitations/:id/revoke', InvitationController.revokeInvitation);
+
+// Registration endpoints
+app.get('/api/registration/validate', RegistrationController.validateInvitation);
+app.post('/api/registration/complete', RegistrationController.completeRegistration);
+app.get('/register', RegistrationController.getRegistrationForm);
+
+app.get('/health', (req, res) => res.json({ status: 'ok' }));
+
+mongoose.connect(process.env.MONGODB_URI)
+  .then(() => {
+    console.log('Connected to MongoDB');
+    app.listen(process.env.PORT, () => {
+      console.log(`Server running on ${process.env.BASE_URL}`);
+    });
+  })
+  .catch((err) => {
+    console.error('MongoDB connection error:', err);
+    process.exit(1);
+  });
+Add a start script to package.json by editing the scripts section:
+
+nano package.json
+Update the "scripts" object to:
+
+"scripts": {
+  "start": "node server.js",
+  "dev": "nodemon server.js"
+}
+Deliverable: Running npm run dev prints Connected to MongoDB followed by Server running on http://localhost:3000 with no errors.
+
+Task 3: Test the Full Invitation and Registration Workflow
+Subtask 3.1: Create an Invitation
+With the server running, in a second terminal:
+
+curl -s -X POST http://localhost:3000/api/invitations \
+  -H "Content-Type: application/json" \
+  -d '{"email": "newuser@example.com", "role": "user"}' | python3 -m json.tool
+Expected output: a JSON object with "success": true and a data object containing invitationId, email, role, expiresAt, and invitationUrl. Copy the invitationUrl value from the response, and also check the server's terminal output for the [EMAIL STUB] log line confirming the same link.
+
+Deliverable: A captured invitationUrl such as http://localhost:3000/register?token=<jwt>&id=<hex>.
+
+Subtask 3.2: Open the Registration Form
+Paste the invitationUrl into a browser (or fetch it with curl to confirm the HTML renders):
+
+curl -s "http://localhost:3000/register?token=<jwt>&id=<hex>" | grep "Complete Your Registration"
+Replace <jwt> and <id> with the actual values from Subtask 3.1. Expected output: the line <h1>Complete Your Registration</h1> is present, confirming the token was validated and the form was rendered.
+
+Deliverable: Confirmation that the form loads only when a valid, unexpired, unused token/id pair is supplied.
+
+Subtask 3.3: Submit the Registration Form and Verify Single-Use Enforcement
+In the browser, fill in First Name, Last Name, Password (at least 8 characters), and Confirm Password, then submit. You should see the message "Registration complete. You may now close this page."
+
+Verify the same invitation cannot be reused:
+
+curl -s -X POST http://localhost:3000/api/registration/complete \
+  -H "Content-Type: application/json" \
+  -d '{
+    "token": "<jwt>",
+    "id": "<hex>",
+    "firstName": "Test",
+    "lastName": "User",
+    "password": "SecondAttempt123",
+    "confirmPassword": "SecondAttempt123"
+  }' | python3 -m json.tool
+Expected output: "success": false with a message indicating the invitation is not found or already used, because its status is now accepted.
+
+Deliverable: A screenshot or terminal capture showing the first registration succeeding and the second attempt with the same token being rejected.
+
+Subtask 3.4: Revoke an Unused Invitation
+Create a second invitation for a different email, then revoke it before it is used:
+
+curl -s -X POST http://localhost:3000/api/invitations \
+  -H "Content-Type: application/json" \
+  -d '{"email": "revoketest@example.com", "role": "user"}' | python3 -m json.tool
+
+curl -s -X PATCH http://localhost:3000/api/invitations/<invitationId>/revoke | python3 -m json.tool
+Replace <invitationId> with the invitationId returned from the create call. Expected output: "success": true with the invitation's status field now set to "revoked". Attempting to open that invitation's registration link afterward should return "Invalid or expired invitation."
+
+Deliverable: Confirmation that a revoked invitation can no longer be used to complete registration.
+
+Expected Outcomes
+A running Express and MongoDB service that issues single-use, expiring invitation tokens and validates them before allowing registration
+A working registration form whose field names (firstName, lastName) match the JSON body accepted by the backend, with no naming mismatch between frontend and API
+Verified enforcement of single-use tokens (rejecting re-submission) and revocation (rejecting revoked invitations)
+Troubleshooting
+MongoServerError: connect ECONNREFUSED: MongoDB is not running or is listening on a different port than MONGODB_URI specifies. Confirm mongod is active and check the port in your .env file.
+Registration form submits but the server returns "Invalid token": The token query parameter may have been URL-decoded or truncated when copied. Verify the full invitationUrl string was copied exactly, including both the token and id parameters.
+Conclusion
+In this lab, students implemented a complete secure user invitation workflow: generating single-use, time-limited tokens backed by both a signed JWT and a database-stored random token, exposing endpoints to create, list, and revoke invitations, and building a registration form whose field names were explicitly aligned with the API's expected JSON schema. Testing confirmed the two core security properties of the system: an accepted invitation cannot be replayed to create a second account, and a revoked invitation cannot be used at all, even if the link was never consumed. Students should now understand how token expiration, single-use enforcement, and status tracking work together to prevent invitation links from being reused, guessed, or exploited, and why keeping frontend form fields consistent with backend schema names is essential for a functional and secure registration flow.
