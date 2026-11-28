@@ -1,0 +1,693 @@
+Lab 4: Create and Update User Accounts
+Objectives
+By the end of this lab, students will be able to:
+
+Create new user accounts with required details for API access management
+Assign appropriate roles and permissions to user accounts based on organizational requirements
+Update user account information and reset user credentials securely
+Implement a simple role-based access control (RBAC) model for API management systems
+Troubleshoot common user account management issues
+Prerequisites
+Before starting this lab, students should have:
+
+Basic understanding of Linux command line operations
+Familiarity with user management concepts in Linux systems
+Basic knowledge of JSON format and REST API concepts
+Familiarity with text editors like vi/vim or nano
+A Linux machine (CentOS/RHEL 8, Ubuntu 20.04 LTS, or similar) with sudo privileges
+This lab uses SQLite instead of a full database server so that it is fully self-contained and does not depend on any external API management platform being pre-installed. Install the required tools with:
+
+# Ubuntu/Debian
+sudo apt-get update
+sudo apt-get install -y sqlite3 jq openssl
+
+# CentOS/RHEL
+sudo yum install -y sqlite jq openssl
+All commands in this lab are run as a non-root user with sudo access. This is an authorized, self-contained training exercise intended to be performed only in your own isolated lab environment, for the purpose of learning how to build and defend user provisioning and access control workflows.
+
+Lab Environment Setup
+Create the working directory structure:
+mkdir -p ~/api-user-management
+cd ~/api-user-management
+mkdir -p scripts configs logs backups
+Create the environment configuration file:
+cat > configs/env_config.sh << 'EOF'
+#!/bin/bash
+export API_MGMT_HOME="$HOME/api-user-management"
+export DB_FILE="$API_MGMT_HOME/configs/api_management.db"
+EOF
+
+chmod +x configs/env_config.sh
+source configs/env_config.sh
+Initialize the SQLite database schema:
+sqlite3 "$DB_FILE" << 'SQL'
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT UNIQUE NOT NULL,
+    email TEXT NOT NULL,
+    first_name TEXT,
+    last_name TEXT,
+    organization TEXT,
+    status TEXT DEFAULT 'active',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS api_credentials (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL,
+    api_key TEXT NOT NULL,
+    api_secret TEXT NOT NULL,
+    status TEXT DEFAULT 'active',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS roles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    role_name TEXT UNIQUE NOT NULL,
+    description TEXT
+);
+
+CREATE TABLE IF NOT EXISTS permissions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    permission_name TEXT UNIQUE NOT NULL,
+    description TEXT,
+    resource_type TEXT,
+    action TEXT
+);
+
+CREATE TABLE IF NOT EXISTS role_permissions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    role_id INTEGER REFERENCES roles(id),
+    permission_id INTEGER REFERENCES permissions(id),
+    UNIQUE(role_id, permission_id)
+);
+
+CREATE TABLE IF NOT EXISTS user_roles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL,
+    role_id INTEGER REFERENCES roles(id),
+    assigned_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    assigned_by TEXT,
+    UNIQUE(username, role_id)
+);
+SQL
+
+echo "Database initialized at $DB_FILE"
+Deliverable for setup: Running sqlite3 "$DB_FILE" ".tables" should list api_credentials, permissions, role_permissions, roles, user_roles, and users.
+
+Task 1: Create New User Accounts with Required Details
+Subtask 1.1: Create the User Creation Script
+cat > scripts/create_user.sh << 'EOF'
+#!/bin/bash
+# User Creation Script for API Management
+# Usage: ./create_user.sh <username> <email> <first_name> <last_name> <organization>
+
+set -e
+source ../configs/env_config.sh
+
+usage() {
+    echo "Usage: $0 <username> <email> <first_name> <last_name> <organization>"
+    echo "Example: $0 jdoe john.doe@company.com John Doe TechCorp"
+    exit 1
+}
+
+if [ $# -ne 5 ]; then
+    usage
+fi
+
+USERNAME="$1"
+EMAIL="$2"
+FIRST_NAME="$3"
+LAST_NAME="$4"
+ORGANIZATION="$5"
+
+TEMP_PASSWORD=$(openssl rand -base64 12)
+LOG_FILE="../logs/user_creation_$(date +%Y%m%d).log"
+
+log_message() {
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" | tee -a "$LOG_FILE"
+}
+
+log_message "Starting user creation process for: $USERNAME"
+
+create_api_user() {
+    log_message "Creating API management user profile..."
+
+    EXISTING=$(sqlite3 "$DB_FILE" "SELECT COUNT(*) FROM users WHERE username='$USERNAME';")
+    if [ "$EXISTING" -ne 0 ]; then
+        log_message "User $USERNAME already exists in database, skipping insert"
+        return 0
+    fi
+
+    sqlite3 "$DB_FILE" "INSERT INTO users (username, email, first_name, last_name, organization, status) VALUES ('$USERNAME', '$EMAIL', '$FIRST_NAME', '$LAST_NAME', '$ORGANIZATION', 'active');"
+    log_message "API user profile created successfully"
+}
+
+generate_api_credentials() {
+    log_message "Generating API credentials..."
+
+    API_KEY=$(openssl rand -hex 16)
+    API_SECRET=$(openssl rand -hex 32)
+
+    sqlite3 "$DB_FILE" "INSERT INTO api_credentials (username, api_key, api_secret, status) VALUES ('$USERNAME', '$API_KEY', '$API_SECRET', 'active');"
+
+    USER_CRED_FILE="../configs/${USERNAME}_credentials.json"
+    cat > "$USER_CRED_FILE" << JSON
+{
+    "username": "$USERNAME",
+    "email": "$EMAIL",
+    "organization": "$ORGANIZATION",
+    "api_key": "$API_KEY",
+    "api_secret": "$API_SECRET",
+    "temporary_password": "$TEMP_PASSWORD",
+    "created_at": "$(date -Iseconds)",
+    "status": "active"
+}
+JSON
+
+    chmod 600 "$USER_CRED_FILE"
+    log_message "API credentials generated and stored in $USER_CRED_FILE"
+}
+
+main() {
+    log_message "=== User Creation Process Started ==="
+
+    if create_api_user; then
+        log_message "API user profile creation: SUCCESS"
+    else
+        log_message "API user profile creation: FAILED"
+        exit 1
+    fi
+
+    if generate_api_credentials; then
+        log_message "API credentials generation: SUCCESS"
+    else
+        log_message "API credentials generation: FAILED"
+        exit 1
+    fi
+
+    log_message "=== User Creation Process Completed Successfully ==="
+    echo ""
+    echo "User Account Created Successfully!"
+    echo "Username: $USERNAME"
+    echo "Email: $EMAIL"
+    echo "Temporary Password: $TEMP_PASSWORD"
+    echo "Credentials file: configs/${USERNAME}_credentials.json"
+    echo ""
+    echo "IMPORTANT: This temporary password is a simulated credential for lab purposes only."
+}
+
+main
+EOF
+
+chmod +x scripts/create_user.sh
+Subtask 1.2: Create Users and Verify
+cd scripts
+
+./create_user.sh alice_dev alice@techcorp.example Alice Johnson TechCorp
+./create_user.sh bob_admin bob@innovate.example Bob Smith InnovateLab
+./create_user.sh carol_user carol@startup.example Carol Williams StartupInc
+
+cd ..
+Verify the users were created:
+
+sqlite3 "$DB_FILE" "SELECT username, email, organization, status FROM users;"
+Deliverable: The query above should return three rows: alice_dev, bob_admin, and carol_user, each with status = active. Each user should also have a corresponding configs/<username>_credentials.json file with permissions 600 (verify with ls -l configs/).
+
+Task 2: Assign Roles and Permissions to User Accounts
+Subtask 2.1: Define Roles and Permissions
+cat > scripts/define_roles.sh << 'EOF'
+#!/bin/bash
+# Role Definition Script for API Management
+
+set -e
+source ../configs/env_config.sh
+
+LOG_FILE="../logs/role_definition_$(date +%Y%m%d).log"
+
+log_message() {
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" | tee -a "$LOG_FILE"
+}
+
+insert_default_roles() {
+    log_message "Inserting default roles..."
+    sqlite3 "$DB_FILE" << 'SQL'
+INSERT OR IGNORE INTO roles (role_name, description) VALUES
+('admin', 'Full administrative access to all API management functions'),
+('developer', 'Access to create and manage APIs'),
+('consumer', 'Access to consume APIs and manage own applications'),
+('viewer', 'Read-only access to API documentation');
+SQL
+    log_message "Default roles inserted"
+}
+
+insert_default_permissions() {
+    log_message "Inserting default permissions..."
+    sqlite3 "$DB_FILE" << 'SQL'
+INSERT OR IGNORE INTO permissions (permission_name, description, resource_type, action) VALUES
+('api.create', 'Create new APIs', 'api', 'create'),
+('api.read', 'View API information', 'api', 'read'),
+('api.update', 'Modify existing APIs', 'api', 'update'),
+('api.delete', 'Delete APIs', 'api', 'delete'),
+('application.create', 'Create applications', 'application', 'create'),
+('application.read', 'View applications', 'application', 'read'),
+('application.update', 'Modify applications', 'application', 'update'),
+('user.manage', 'Manage user accounts', 'user', 'manage');
+SQL
+    log_message "Default permissions inserted"
+}
+
+assign_role_permissions() {
+    log_message "Assigning permissions to roles..."
+
+    sqlite3 "$DB_FILE" << 'SQL'
+INSERT OR IGNORE INTO role_permissions (role_id, permission_id)
+SELECT r.id, p.id FROM roles r, permissions p WHERE r.role_name = 'admin';
+
+INSERT OR IGNORE INTO role_permissions (role_id, permission_id)
+SELECT r.id, p.id FROM roles r, permissions p
+WHERE r.role_name = 'developer'
+AND p.permission_name IN ('api.create', 'api.read', 'api.update', 'application.create', 'application.read', 'application.update');
+
+INSERT OR IGNORE INTO role_permissions (role_id, permission_id)
+SELECT r.id, p.id FROM roles r, permissions p
+WHERE r.role_name = 'consumer'
+AND p.permission_name IN ('api.read', 'application.create', 'application.read', 'application.update');
+
+INSERT OR IGNORE INTO role_permissions (role_id, permission_id)
+SELECT r.id, p.id FROM roles r, permissions p
+WHERE r.role_name = 'viewer'
+AND p.permission_name IN ('api.read');
+SQL
+
+    log_message "Role permissions assigned successfully"
+}
+
+main() {
+    log_message "=== Role Definition Process Started ==="
+    insert_default_roles
+    insert_default_permissions
+    assign_role_permissions
+    log_message "=== Role Definition Process Completed ==="
+
+    echo ""
+    echo "=== ROLES AND PERMISSIONS SUMMARY ==="
+    sqlite3 -header -column "$DB_FILE" "
+    SELECT r.role_name, COUNT(rp.permission_id) as permission_count
+    FROM roles r
+    LEFT JOIN role_permissions rp ON r.id = rp.role_id
+    GROUP BY r.role_name
+    ORDER BY r.role_name;
+    "
+}
+
+main
+EOF
+
+chmod +x scripts/define_roles.sh
+Subtask 2.2: Create the Role Assignment Script
+cat > scripts/assign_user_roles.sh << 'EOF'
+#!/bin/bash
+# User Role Assignment Script
+# Usage: ./assign_user_roles.sh <username> <role_name> [assigned_by]
+
+set -e
+source ../configs/env_config.sh
+
+usage() {
+    echo "Usage: $0 <username> <role_name> [assigned_by]"
+    echo "Available roles: admin, developer, consumer, viewer"
+    echo "Example: $0 alice_dev developer admin_user"
+    exit 1
+}
+
+if [ $# -lt 2 ]; then
+    usage
+fi
+
+USERNAME="$1"
+ROLE_NAME="$2"
+ASSIGNED_BY="${3:-system}"
+
+LOG_FILE="../logs/role_assignment_$(date +%Y%m%d).log"
+
+log_message() {
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" | tee -a "$LOG_FILE"
+}
+
+verify_user() {
+    log_message "Verifying user exists: $USERNAME"
+    USER_EXISTS=$(sqlite3 "$DB_FILE" "SELECT COUNT(*) FROM users WHERE username='$USERNAME';")
+    if [ "$USER_EXISTS" -eq 0 ]; then
+        log_message "ERROR: User $USERNAME does not exist in database"
+        return 1
+    fi
+    log_message "User verification: SUCCESS"
+}
+
+verify_role() {
+    log_message "Verifying role exists: $ROLE_NAME"
+    ROLE_EXISTS=$(sqlite3 "$DB_FILE" "SELECT COUNT(*) FROM roles WHERE role_name='$ROLE_NAME';")
+    if [ "$ROLE_EXISTS" -eq 0 ]; then
+        log_message "ERROR: Role $ROLE_NAME does not exist"
+        echo "Available roles:"
+        sqlite3 -header -column "$DB_FILE" "SELECT role_name, description FROM roles ORDER BY role_name;"
+        return 1
+    fi
+    log_message "Role verification: SUCCESS"
+}
+
+assign_role() {
+    log_message "Assigning role $ROLE_NAME to user $USERNAME"
+    ROLE_ID=$(sqlite3 "$DB_FILE" "SELECT id FROM roles WHERE role_name='$ROLE_NAME';")
+
+    sqlite3 "$DB_FILE" "INSERT OR REPLACE INTO user_roles (username, role_id, assigned_by, assigned_at) VALUES ('$USERNAME', $ROLE_ID, '$ASSIGNED_BY', CURRENT_TIMESTAMP);"
+
+    log_message "Role assignment: SUCCESS"
+
+    CRED_FILE="../configs/${USERNAME}_credentials.json"
+    if [ -f "$CRED_FILE" ]; then
+        jq --arg role "$ROLE_NAME" --arg assigned_at "$(date -Iseconds)" \
+           '. + {role: $role, role_assigned_at: $assigned_at}' \
+           "$CRED_FILE" > "${CRED_FILE}.tmp" && mv "${CRED_FILE}.tmp" "$CRED_FILE"
+    fi
+}
+
+show_user_permissions() {
+    echo ""
+    echo "=== USER PERMISSIONS SUMMARY ==="
+    echo "Username: $USERNAME"
+    echo "Assigned Roles:"
+
+    sqlite3 -header -column "$DB_FILE" "
+    SELECT r.role_name, ur.assigned_at, ur.assigned_by
+    FROM user_roles ur
+    JOIN roles r ON ur.role_id = r.id
+    WHERE ur.username = '$USERNAME';
+    "
+
+    echo ""
+    echo "Effective Permissions:"
+
+    sqlite3 -header -column "$DB_FILE" "
+    SELECT DISTINCT p.permission_name, p.resource_type, p.action
+    FROM user_roles ur
+    JOIN roles r ON ur.role_id = r.id
+    JOIN role_permissions rp ON r.id = rp.role_id
+    JOIN permissions p ON rp.permission_id = p.id
+    WHERE ur.username = '$USERNAME'
+    ORDER BY p.resource_type, p.action;
+    "
+}
+
+main() {
+    log_message "=== Role Assignment Process Started ==="
+    log_message "Assigning role '$ROLE_NAME' to user '$USERNAME'"
+
+    if verify_user && verify_role; then
+        assign_role
+        log_message "=== Role Assignment Process Completed Successfully ==="
+        show_user_permissions
+    else
+        log_message "=== Role Assignment Process Failed ==="
+        exit 1
+    fi
+}
+
+main
+EOF
+
+chmod +x scripts/assign_user_roles.sh
+Subtask 2.3: Assign Roles to Created Users
+cd scripts
+
+./define_roles.sh
+
+./assign_user_roles.sh alice_dev developer admin
+./assign_user_roles.sh bob_admin admin admin
+./assign_user_roles.sh carol_user consumer admin
+
+cd ..
+Deliverable: For each command above, the "Effective Permissions" table should print. For example, alice_dev (developer) should show api.create, api.read, api.update, application.create, application.read, and application.update. Confirm with:
+
+sqlite3 -header -column "$DB_FILE" "
+SELECT u.username, r.role_name
+FROM user_roles ur
+JOIN users u ON ur.username = u.username
+JOIN roles r ON ur.role_id = r.id
+ORDER BY u.username;
+"
+This should list all three users with their assigned roles.
+
+Task 3: Update User Details and Reset Credentials
+Subtask 3.1: Create the User Update Script
+cat > scripts/update_user.sh << 'EOF'
+#!/bin/bash
+# User Update Script for API Management
+# Usage: ./update_user.sh <username> [options]
+
+set -e
+source ../configs/env_config.sh
+
+usage() {
+    cat << 'USAGE'
+Usage: ./update_user.sh <username> [options]
+
+Options:
+    --email <email>           Update email address
+    --organization <org>      Update organization
+    --status <status>         Update status (active/inactive/suspended)
+    --reset-api-key           Reset API key and secret
+    --add-role <role>         Add role to user
+    --remove-role <role>      Remove role from user
+
+Examples:
+    ./update_user.sh alice_dev --email newemail@example.com
+    ./update_user.sh alice_dev --reset-api-key
+    ./update_user.sh alice_dev --status inactive
+    ./update_user.sh alice_dev --add-role admin
+USAGE
+    exit 1
+}
+
+if [ $# -lt 1 ]; then
+    usage
+fi
+
+USERNAME="$1"
+shift
+
+LOG_FILE="../logs/user_update_$(date +%Y%m%d).log"
+
+log_message() {
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" | tee -a "$LOG_FILE"
+}
+
+UPDATE_EMAIL=""
+UPDATE_ORGANIZATION=""
+UPDATE_STATUS=""
+RESET_API_KEY=false
+ADD_ROLE=""
+REMOVE_ROLE=""
+
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --email)
+            UPDATE_EMAIL="$2"
+            shift 2
+            ;;
+        --organization)
+            UPDATE_ORGANIZATION="$2"
+            shift 2
+            ;;
+        --status)
+            UPDATE_STATUS="$2"
+            shift 2
+            ;;
+        --reset-api-key)
+            RESET_API_KEY=true
+            shift
+            ;;
+        --add-role)
+            ADD_ROLE="$2"
+            shift 2
+            ;;
+        --remove-role)
+            REMOVE_ROLE="$2"
+            shift 2
+            ;;
+        *)
+            echo "Unknown option: $1"
+            usage
+            ;;
+    esac
+done
+
+verify_user() {
+    log_message "Verifying user exists: $USERNAME"
+    USER_EXISTS=$(sqlite3 "$DB_FILE" "SELECT COUNT(*) FROM users WHERE username='$USERNAME';")
+    if [ "$USER_EXISTS" -eq 0 ]; then
+        log_message "ERROR: User $USERNAME does not exist in database"
+        return 1
+    fi
+    log_message "User verification: SUCCESS"
+}
+
+update_user_profile() {
+    if [ -z "$UPDATE_EMAIL" ] && [ -z "$UPDATE_ORGANIZATION" ] && [ -z "$UPDATE_STATUS" ]; then
+        return 0
+    fi
+
+    log_message "Updating user profile information..."
+
+    if [ -n "$UPDATE_EMAIL" ]; then
+        sqlite3 "$DB_FILE" "UPDATE users SET email='$UPDATE_EMAIL', updated_at=CURRENT_TIMESTAMP WHERE username='$USERNAME';"
+    fi
+
+    if [ -n "$UPDATE_ORGANIZATION" ]; then
+        sqlite3 "$DB_FILE" "UPDATE users SET organization='$UPDATE_ORGANIZATION', updated_at=CURRENT_TIMESTAMP WHERE username='$USERNAME';"
+    fi
+
+    if [ -n "$UPDATE_STATUS" ]; then
+        sqlite3 "$DB_FILE" "UPDATE users SET status='$UPDATE_STATUS', updated_at=CURRENT_TIMESTAMP WHERE username='$USERNAME';"
+    fi
+
+    log_message "User profile update: SUCCESS"
+}
+
+reset_api_credentials() {
+    if [ "$RESET_API_KEY" = true ]; then
+        log_message "Resetting API credentials for user: $USERNAME"
+
+        NEW_API_KEY=$(openssl rand -hex 16)
+        NEW_API_SECRET=$(openssl rand -hex 32)
+
+        sqlite3 "$DB_FILE" "UPDATE api_credentials SET api_key='$NEW_API_KEY', api_secret='$NEW_API_SECRET', updated_at=CURRENT_TIMESTAMP WHERE username='$USERNAME';"
+
+        CRED_FILE="../configs/${USERNAME}_credentials.json"
+        if [ -f "$CRED_FILE" ]; then
+            jq --arg key "$NEW_API_KEY" --arg secret "$NEW_API_SECRET" --arg reset_at "$(date -Iseconds)" \
+               '. + {api_key: $key, api_secret: $secret, credentials_reset_at: $reset_at}' \
+               "$CRED_FILE" > "${CRED_FILE}.tmp" && mv "${CRED_FILE}.tmp" "$CRED_FILE"
+        fi
+
+        log_message "API credentials reset: SUCCESS"
+        echo "New API Key: $NEW_API_KEY"
+        echo "New API Secret: $NEW_API_SECRET"
+    fi
+}
+
+add_user_role() {
+    if [ -n "$ADD_ROLE" ]; then
+        log_message "Adding role $ADD_ROLE to user $USERNAME"
+
+        ROLE_EXISTS=$(sqlite3 "$DB_FILE" "SELECT COUNT(*) FROM roles WHERE role_name='$ADD_ROLE';")
+        if [ "$ROLE_EXISTS" -eq 0 ]; then
+            log_message "ERROR: Role $ADD_ROLE does not exist"
+            return 1
+        fi
+
+        ROLE_ID=$(sqlite3 "$DB_FILE" "SELECT id FROM roles WHERE role_name='$ADD_ROLE';")
+        sqlite3 "$DB_FILE" "INSERT OR IGNORE INTO user_roles (username, role_id, assigned_by) VALUES ('$USERNAME', $ROLE_ID, 'update_script');"
+
+        log_message "Role $ADD_ROLE added to $USERNAME: SUCCESS"
+    fi
+}
+
+remove_user_role() {
+    if [ -n "$REMOVE_ROLE" ]; then
+        log_message "Removing role $REMOVE_ROLE from user $USERNAME"
+
+        ROLE_EXISTS=$(sqlite3 "$DB_FILE" "SELECT COUNT(*) FROM roles WHERE role_name='$REMOVE_ROLE';")
+        if [ "$ROLE_EXISTS" -eq 0 ]; then
+            log_message "ERROR: Role $REMOVE_ROLE does not exist"
+            return 1
+        fi
+
+        ROLE_ID=$(sqlite3 "$DB_FILE" "SELECT id FROM roles WHERE role_name='$REMOVE_ROLE';")
+        sqlite3 "$DB_FILE" "DELETE FROM user_roles WHERE username='$USERNAME' AND role_id=$ROLE_ID;"
+
+        log_message "Role $REMOVE_ROLE removed from $USERNAME: SUCCESS"
+    fi
+}
+
+show_user_summary() {
+    echo ""
+    echo "=== UPDATED USER SUMMARY ==="
+    sqlite3 -header -column "$DB_FILE" "SELECT username, email, organization, status, updated_at FROM users WHERE username='$USERNAME';"
+
+    echo ""
+    echo "Current Roles:"
+    sqlite3 -header -column "$DB_FILE" "
+    SELECT r.role_name, ur.assigned_at, ur.assigned_by
+    FROM user_roles ur
+    JOIN roles r ON ur.role_id = r.id
+    WHERE ur.username = '$USERNAME';
+    "
+}
+
+main() {
+    log_message "=== User Update Process Started for $USERNAME ==="
+
+    if ! verify_user; then
+        log_message "=== User Update Process Failed: user not found ==="
+        exit 1
+    fi
+
+    update_user_profile
+    reset_api_credentials
+    add_user_role
+    remove_user_role
+
+    log_message "=== User Update Process Completed Successfully ==="
+    show_user_summary
+}
+
+main
+EOF
+
+chmod +x scripts/update_user.sh
+Subtask 3.2: Update User Details and Reset Credentials
+cd scripts
+
+# Update carol_user's email and organization
+./update_user.sh carol_user --email carol.williams@startup.example --organization "StartupInc Labs"
+
+# Reset alice_dev's API credentials
+./update_user.sh alice_dev --reset-api-key
+
+# Suspend bob_admin's account
+./update_user.sh bob_admin --status suspended
+
+# Add the 'viewer' role to carol_user in addition to consumer
+./update_user.sh carol_user --add-role viewer
+
+# Remove the 'consumer' role from carol_user, leaving only 'viewer'
+./update_user.sh carol_user --remove-role consumer
+
+cd ..
+Deliverable: After running the commands above:
+
+sqlite3 "$DB_FILE" "SELECT email, organization FROM users WHERE username='carol_user';" should show the updated email and organization.
+sqlite3 "$DB_FILE" "SELECT status FROM users WHERE username='bob_admin';" should return suspended.
+sqlite3 -header -column "$DB_FILE" "SELECT r.role_name FROM user_roles ur JOIN roles r ON ur.role_id = r.id WHERE ur.username='carol_user';" should return only viewer.
+The configs/alice_dev_credentials.json file should contain a credentials_reset_at field with a recent timestamp, and its api_key/api_secret values should differ from the original ones generated in Task 1.
+Subtask 3.3: Audit Trail Review
+Because every script writes to the logs/ directory, you can review the full history of actions taken against any account:
+
+cat logs/user_update_$(date +%Y%m%d).log
+Deliverable: The log file should contain timestamped entries for each update, reset, role addition, and role removal performed in Subtask 3.2, giving a complete audit trail of changes made to carol_user, alice_dev, and bob_admin.
+
+Expected Outcomes
+A working SQLite-backed user management system with scripts to create, list, and audit user accounts and their generated API credentials
+A functioning RBAC model with four roles (admin, developer, consumer, viewer) and permission mappings that can be assigned to and revoked from users
+A reusable update script capable of modifying user profile fields, rotating API credentials, and managing role membership, with all actions recorded in timestamped log files
+Troubleshooting
+Issue 1: jq commands fail with "parse error" when updating a credentials JSON file Symptom: update_user.sh or assign_user_roles.sh exits with a jq parse error instead of updating the file. Diagnostic hint: check that the target configs/<username>_credentials.json file exists and contains valid JSON (jq . configs/<username>_credentials.json); a file that was manually edited or interrupted mid-write is the usual cause.
+
+Issue 2: sqlite3: command not found or database queries return no rows Symptom: Scripts fail immediately or SELECT queries return empty results even after creating users. Diagnostic hint: confirm sqlite3 is installed (which sqlite3) and that $DB_FILE in configs/env_config.sh points to the same path used when the schema was created; running scripts from a directory other than scripts/ will break the relative ../configs and ../logs paths.
+
+Conclusion
+In this lab, you built a self-contained user account management system for an API management context, using SQLite to model users, roles, permissions, and API credentials. You created user provisioning scripts that generate API keys and secrets, defined a role-based access control structure with distinct permission sets for admin, developer, consumer, and viewer roles, and implemented an update workflow capable of modifying user details, rotating credentials, and managing role membership. Through this process you practiced the core operational skills behind API user lifecycle management, including secure credential generation, least-privilege role assignment, and maintaining an auditable log of every account change.

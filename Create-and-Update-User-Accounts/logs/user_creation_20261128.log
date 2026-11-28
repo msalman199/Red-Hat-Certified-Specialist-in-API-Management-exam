@@ -1,0 +1,27 @@
+2026-11-28 04:10:03 - Starting user creation process for: alice_dev
+2026-11-28 04:10:03 - === User Creation Process Started ===
+2026-11-28 04:10:03 - Creating API management user profile...
+2026-11-28 04:10:03 - API user profile created successfully
+2026-11-28 04:10:03 - API user profile creation: SUCCESS
+2026-11-28 04:10:03 - Generating API credentials...
+2026-11-28 04:10:03 - API credentials generated and stored in ../configs/alice_dev_credentials.json
+2026-11-28 04:10:03 - API credentials generation: SUCCESS
+2026-11-28 04:10:03 - === User Creation Process Completed Successfully ===
+2026-11-28 04:10:03 - Starting user creation process for: bob_admin
+2026-11-28 04:10:03 - === User Creation Process Started ===
+2026-11-28 04:10:03 - Creating API management user profile...
+2026-11-28 04:10:03 - API user profile created successfully
+2026-11-28 04:10:03 - API user profile creation: SUCCESS
+2026-11-28 04:10:03 - Generating API credentials...
+2026-11-28 04:10:03 - API credentials generated and stored in ../configs/bob_admin_credentials.json
+2026-11-28 04:10:03 - API credentials generation: SUCCESS
+2026-11-28 04:10:03 - === User Creation Process Completed Successfully ===
+2026-11-28 04:10:03 - Starting user creation process for: carol_user
+2026-11-28 04:10:03 - === User Creation Process Started ===
+2026-11-28 04:10:03 - Creating API management user profile...
+2026-11-28 04:10:03 - API user profile created successfully
+2026-11-28 04:10:03 - API user profile creation: SUCCESS
+2026-11-28 04:10:03 - Generating API credentials...
+2026-11-28 04:10:03 - API credentials generated and stored in ../configs/carol_user_credentials.json
+2026-11-28 04:10:03 - API credentials generation: SUCCESS
+2026-11-28 04:10:03 - === User Creation Process Completed Successfully ===
