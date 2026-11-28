@@ -1,0 +1,31 @@
+#!/bin/bash
+
+echo "=== API PRICING TIERS ==="
+echo ""
+
+echo "BASIC PLAN:"
+echo "- Monthly Fee: $9.99"
+echo "- Setup Fee: $0"
+echo "- Daily Limit: 1,000 calls"
+echo "- Hourly Limit: 100 calls"
+echo "- Per-minute Limit: 10 calls"
+echo "- Overage: $0.01 per call"
+echo ""
+
+echo "PREMIUM PLAN:"
+echo "- Monthly Fee: $49.99"
+echo "- Setup Fee: $50"
+echo "- Daily Limit: 10,000 calls"
+echo "- Hourly Limit: 500 calls"
+echo "- Per-minute Limit: 50 calls"
+echo "- Overage: $0.005 per call"
+echo ""
+
+echo "ENTERPRISE PLAN:"
+echo "- Monthly Fee: $199.99"
+echo "- Setup Fee: $500"
+echo "- Daily Limit: 100,000 calls"
+echo "- Hourly Limit: 5,000 calls"
+echo "- Per-minute Limit: 500 calls"
+echo "- Overage: Custom pricing"
+echo ""

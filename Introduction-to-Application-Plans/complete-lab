@@ -1,0 +1,457 @@
+Lab 1: Introduction to Application Plans
+Objectives
+By the end of this lab, you will be able to:
+
+Understand the fundamental concepts and structure of application plans in API management
+Create and configure API plans with usage quotas and rate limits
+Implement pricing tiers for different application plans
+Configure feature gating to control access to specific API functionalities
+Apply best practices for API monetization and access control
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of REST APIs and HTTP protocols
+Familiarity with Linux command line operations
+Basic knowledge of JSON format and structure
+Understanding of API management concepts
+Experience with text editors (vim, nano, or similar)
+Lab Environment Setup
+Ready-to-Use Cloud Machines: Al Nafi provides pre-configured Linux-based cloud machines for this lab. Simply click Start Lab to access your environment - no need to build your own VM or install additional software.
+
+Your lab environment includes:
+
+Ubuntu 20.04 LTS with Docker pre-installed
+3scale API Management platform (open-source version)
+curl and other essential networking tools
+Text editors and development utilities
+Task 1: Define an API Plan with Usage Quotas and Limits
+Subtask 1.1: Set Up the 3scale Environment
+First, let's start the 3scale API management platform using Docker containers.
+
+Start the 3scale system:
+# Create a directory for our lab work
+mkdir -p ~/api-management-lab
+cd ~/api-management-lab
+
+# Pull the 3scale images
+docker pull quay.io/3scale/porta:latest
+docker pull redis:6.2-alpine
+docker pull mysql:8.0
+
+# Create a network for our containers
+docker network create 3scale-net
+Start supporting services:
+# Start Redis
+docker run -d --name redis \
+  --network 3scale-net \
+  redis:6.2-alpine
+
+# Start MySQL
+docker run -d --name mysql \
+  --network 3scale-net \
+  -e MYSQL_ROOT_PASSWORD=password123 \
+  -e MYSQL_DATABASE=porta \
+  -e MYSQL_USER=porta \
+  -e MYSQL_PASSWORD=porta123 \
+  mysql:8.0
+Wait for services to initialize:
+# Wait 30 seconds for services to start
+sleep 30
+
+# Verify services are running
+docker ps
+Subtask 1.2: Create Your First Application Plan
+Start the 3scale porta container:
+# Start the main 3scale application
+docker run -d --name porta \
+  --network 3scale-net \
+  -p 3000:3000 \
+  -e DATABASE_URL="mysql2://porta:porta123@mysql/porta" \
+  -e REDIS_URL="redis://redis:6379/1" \
+  -e MASTER_DOMAIN="localhost" \
+  -e MASTER_PASSWORD="admin123" \
+  -e ADMIN_ACCESS_TOKEN="admin-token-123" \
+  quay.io/3scale/porta:latest
+Wait for the application to start:
+# Wait for the application to fully initialize
+sleep 60
+
+# Check if the service is responding
+curl -s http://localhost:3000/check.txt
+Create a basic application plan using the API:
+# Create a service first
+curl -X POST "http://localhost:3000/admin/api/services.xml" \
+  -d "access_token=admin-token-123" \
+  -d "name=MyAPI" \
+  -d "system_name=myapi" \
+  -d "description=My Sample API Service"
+Create an application plan with quotas:
+# Create application plan with usage limits
+curl -X POST "http://localhost:3000/admin/api/services/1/application_plans.xml" \
+  -d "access_token=admin-token-123" \
+  -d "name=Basic Plan" \
+  -d "system_name=basic_plan" \
+  -d "state_event=publish"
+Subtask 1.3: Configure Usage Quotas and Rate Limits
+Set up rate limiting rules:
+# Create a metric for API calls
+curl -X POST "http://localhost:3000/admin/api/services/1/metrics.xml" \
+  -d "access_token=admin-token-123" \
+  -d "friendly_name=API Calls" \
+  -d "system_name=api_calls" \
+  -d "unit=call"
+Define usage limits for the application plan:
+# Set daily quota limit
+curl -X POST "http://localhost:3000/admin/api/application_plans/1/usage_limits.xml" \
+  -d "access_token=admin-token-123" \
+  -d "metric_id=1" \
+  -d "period=day" \
+  -d "value=1000"
+
+# Set hourly rate limit
+curl -X POST "http://localhost:3000/admin/api/application_plans/1/usage_limits.xml" \
+  -d "access_token=admin-token-123" \
+  -d "metric_id=1" \
+  -d "period=hour" \
+  -d "value=100"
+
+# Set per-minute rate limit
+curl -X POST "http://localhost:3000/admin/api/application_plans/1/usage_limits.xml" \
+  -d "access_token=admin-token-123" \
+  -d "metric_id=1" \
+  -d "period=minute" \
+  -d "value=10"
+Verify the limits are set correctly:
+# List all usage limits for the plan
+curl -X GET "http://localhost:3000/admin/api/application_plans/1/usage_limits.xml?access_token=admin-token-123"
+Task 2: Assign Pricing Tiers to an Application Plan
+Subtask 2.1: Create Multiple Application Plans with Different Pricing
+Create a Premium application plan:
+# Create premium plan
+curl -X POST "http://localhost:3000/admin/api/services/1/application_plans.xml" \
+  -d "access_token=admin-token-123" \
+  -d "name=Premium Plan" \
+  -d "system_name=premium_plan" \
+  -d "state_event=publish"
+Create an Enterprise application plan:
+# Create enterprise plan
+curl -X POST "http://localhost:3000/admin/api/services/1/application_plans.xml" \
+  -d "access_token=admin-token-123" \
+  -d "name=Enterprise Plan" \
+  -d "system_name=enterprise_plan" \
+  -d "state_event=publish"
+Subtask 2.2: Configure Pricing for Each Tier
+Set up pricing rules for Basic Plan:
+# Set monthly fee for basic plan
+curl -X POST "http://localhost:3000/admin/api/application_plans/1/pricing_rules.xml" \
+  -d "access_token=admin-token-123" \
+  -d "metric_id=1" \
+  -d "min=1" \
+  -d "max=1000" \
+  -d "cost_per_unit=0.01"
+
+# Set setup fee
+curl -X PUT "http://localhost:3000/admin/api/application_plans/1.xml" \
+  -d "access_token=admin-token-123" \
+  -d "setup_fee=0" \
+  -d "cost_per_month=9.99"
+Configure Premium Plan pricing:
+# Set higher usage limits for premium
+curl -X POST "http://localhost:3000/admin/api/application_plans/2/usage_limits.xml" \
+  -d "access_token=admin-token-123" \
+  -d "metric_id=1" \
+  -d "period=day" \
+  -d "value=10000"
+
+curl -X POST "http://localhost:3000/admin/api/application_plans/2/usage_limits.xml" \
+  -d "access_token=admin-token-123" \
+  -d "metric_id=1" \
+  -d "period=hour" \
+  -d "value=500"
+
+# Set premium pricing
+curl -X PUT "http://localhost:3000/admin/api/application_plans/2.xml" \
+  -d "access_token=admin-token-123" \
+  -d "setup_fee=50" \
+  -d "cost_per_month=49.99"
+
+# Set lower cost per unit for premium
+curl -X POST "http://localhost:3000/admin/api/application_plans/2/pricing_rules.xml" \
+  -d "access_token=admin-token-123" \
+  -d "metric_id=1" \
+  -d "min=1" \
+  -d "max=10000" \
+  -d "cost_per_unit=0.005"
+Configure Enterprise Plan pricing:
+# Set unlimited usage for enterprise
+curl -X POST "http://localhost:3000/admin/api/application_plans/3/usage_limits.xml" \
+  -d "access_token=admin-token-123" \
+  -d "metric_id=1" \
+  -d "period=day" \
+  -d "value=100000"
+
+# Set enterprise pricing
+curl -X PUT "http://localhost:3000/admin/api/application_plans/3.xml" \
+  -d "access_token=admin-token-123" \
+  -d "setup_fee=500" \
+  -d "cost_per_month=199.99"
+Subtask 2.3: Create a Pricing Comparison Script
+Create a script to display pricing tiers:
+# Create a pricing display script
+cat > pricing_display.sh << 'EOF'
+#!/bin/bash
+
+echo "=== API PRICING TIERS ==="
+echo ""
+
+echo "BASIC PLAN:"
+echo "- Monthly Fee: $9.99"
+echo "- Setup Fee: $0"
+echo "- Daily Limit: 1,000 calls"
+echo "- Hourly Limit: 100 calls"
+echo "- Per-minute Limit: 10 calls"
+echo "- Overage: $0.01 per call"
+echo ""
+
+echo "PREMIUM PLAN:"
+echo "- Monthly Fee: $49.99"
+echo "- Setup Fee: $50"
+echo "- Daily Limit: 10,000 calls"
+echo "- Hourly Limit: 500 calls"
+echo "- Per-minute Limit: 50 calls"
+echo "- Overage: $0.005 per call"
+echo ""
+
+echo "ENTERPRISE PLAN:"
+echo "- Monthly Fee: $199.99"
+echo "- Setup Fee: $500"
+echo "- Daily Limit: 100,000 calls"
+echo "- Hourly Limit: 5,000 calls"
+echo "- Per-minute Limit: 500 calls"
+echo "- Overage: Custom pricing"
+echo ""
+EOF
+
+chmod +x pricing_display.sh
+./pricing_display.sh
+Task 3: Set Feature Gating in an Application Plan
+Subtask 3.1: Create Feature-Specific Metrics
+Create metrics for different API features:
+# Create metric for basic search functionality
+curl -X POST "http://localhost:3000/admin/api/services/1/metrics.xml" \
+  -d "access_token=admin-token-123" \
+  -d "friendly_name=Basic Search" \
+  -d "system_name=basic_search" \
+  -d "unit=search"
+
+# Create metric for advanced analytics
+curl -X POST "http://localhost:3000/admin/api/services/1/metrics.xml" \
+  -d "access_token=admin-token-123" \
+  -d "friendly_name=Advanced Analytics" \
+  -d "system_name=advanced_analytics" \
+  -d "unit=report"
+
+# Create metric for premium data export
+curl -X POST "http://localhost:3000/admin/api/services/1/metrics.xml" \
+  -d "access_token=admin-token-123" \
+  -d "friendly_name=Data Export" \
+  -d "system_name=data_export" \
+  -d "unit=export"
+
+# Create metric for real-time notifications
+curl -X POST "http://localhost:3000/admin/api/services/1/metrics.xml" \
+  -d "access_token=admin-token-123" \
+  -d "friendly_name=Real-time Notifications" \
+  -d "system_name=realtime_notifications" \
+  -d "unit=notification"
+Subtask 3.2: Configure Feature Access by Plan
+Configure Basic Plan features (limited access):
+# Basic plan gets basic search only
+curl -X POST "http://localhost:3000/admin/api/application_plans/1/usage_limits.xml" \
+  -d "access_token=admin-token-123" \
+  -d "metric_id=2" \
+  -d "period=day" \
+  -d "value=100"
+
+# Disable advanced features for basic plan (set to 0)
+curl -X POST "http://localhost:3000/admin/api/application_plans/1/usage_limits.xml" \
+  -d "access_token=admin-token-123" \
+  -d "metric_id=3" \
+  -d "period=day" \
+  -d "value=0"
+
+curl -X POST "http://localhost:3000/admin/api/application_plans/1/usage_limits.xml" \
+  -d "access_token=admin-token-123" \
+  -d "metric_id=4" \
+  -d "period=day" \
+  -d "value=0"
+
+curl -X POST "http://localhost:3000/admin/api/application_plans/1/usage_limits.xml" \
+  -d "access_token=admin-token-123" \
+  -d "metric_id=5" \
+  -d "period=day" \
+  -d "value=0"
+Configure Premium Plan features (partial access):
+# Premium plan gets basic search and analytics
+curl -X POST "http://localhost:3000/admin/api/application_plans/2/usage_limits.xml" \
+  -d "access_token=admin-token-123" \
+  -d "metric_id=2" \
+  -d "period=day" \
+  -d "value=1000"
+
+curl -X POST "http://localhost:3000/admin/api/application_plans/2/usage_limits.xml" \
+  -d "access_token=admin-token-123" \
+  -d "metric_id=3" \
+  -d "period=day" \
+  -d "value=50"
+
+# Limited data export
+curl -X POST "http://localhost:3000/admin/api/application_plans/2/usage_limits.xml" \
+  -d "access_token=admin-token-123" \
+  -d "metric_id=4" \
+  -d "period=day" \
+  -d "value=5"
+
+# No real-time notifications
+curl -X POST "http://localhost:3000/admin/api/application_plans/2/usage_limits.xml" \
+  -d "access_token=admin-token-123" \
+  -d "metric_id=5" \
+  -d "period=day" \
+  -d "value=0"
+Configure Enterprise Plan features (full access):
+# Enterprise plan gets all features with high limits
+curl -X POST "http://localhost:3000/admin/api/application_plans/3/usage_limits.xml" \
+  -d "access_token=admin-token-123" \
+  -d "metric_id=2" \
+  -d "period=day" \
+  -d "value=10000"
+
+curl -X POST "http://localhost:3000/admin/api/application_plans/3/usage_limits.xml" \
+  -d "access_token=admin-token-123" \
+  -d "metric_id=3" \
+  -d "period=day" \
+  -d "value=1000"
+
+curl -X POST "http://localhost:3000/admin/api/application_plans/3/usage_limits.xml" \
+  -d "access_token=admin-token-123" \
+  -d "metric_id=4" \
+  -d "period=day" \
+  -d "value=100"
+
+curl -X POST "http://localhost:3000/admin/api/application_plans/3/usage_limits.xml" \
+  -d "access_token=admin-token-123" \
+  -d "metric_id=5" \
+  -d "period=day" \
+  -d "value=1000"
+Subtask 3.3: Create Feature Comparison Matrix
+Generate a feature comparison report:
+# Create feature comparison script
+cat > feature_comparison.sh << 'EOF'
+#!/bin/bash
+
+echo "=== FEATURE COMPARISON MATRIX ==="
+echo ""
+printf "%-25s %-15s %-15s %-15s\n" "FEATURE" "BASIC" "PREMIUM" "ENTERPRISE"
+echo "=================================================================="
+printf "%-25s %-15s %-15s %-15s\n" "Basic Search" "100/day" "1,000/day" "10,000/day"
+printf "%-25s %-15s %-15s %-15s\n" "Advanced Analytics" "❌ Not Available" "50/day" "1,000/day"
+printf "%-25s %-15s %-15s %-15s\n" "Data Export" "❌ Not Available" "5/day" "100/day"
+printf "%-25s %-15s %-15s %-15s\n" "Real-time Notifications" "❌ Not Available" "❌ Not Available" "1,000/day"
+echo ""
+echo "✅ = Available    ❌ = Not Available"
+EOF
+
+chmod +x feature_comparison.sh
+./feature_comparison.sh
+Subtask 3.4: Test Feature Gating Implementation
+Create a test application for each plan:
+# Create an account first
+curl -X POST "http://localhost:3000/admin/api/accounts.xml" \
+  -d "access_token=admin-token-123" \
+  -d "org_name=Test Organization" \
+  -d "username=testuser"
+
+# Create application for basic plan
+curl -X POST "http://localhost:3000/admin/api/accounts/2/applications.xml" \
+  -d "access_token=admin-token-123" \
+  -d "plan_id=1" \
+  -d "name=Basic App" \
+  -d "description=Test application for basic plan"
+Verify feature access restrictions:
+# Create a verification script
+cat > verify_features.sh << 'EOF'
+#!/bin/bash
+
+echo "=== VERIFYING FEATURE GATING ==="
+echo ""
+
+# Get application plans and their limits
+echo "Checking Basic Plan limits..."
+curl -s "http://localhost:3000/admin/api/application_plans/1/usage_limits.xml?access_token=admin-token-123" | grep -E "(metric_id|value|period)"
+
+echo ""
+echo "Checking Premium Plan limits..."
+curl -s "http://localhost:3000/admin/api/application_plans/2/usage_limits.xml?access_token=admin-token-123" | grep -E "(metric_id|value|period)"
+
+echo ""
+echo "Checking Enterprise Plan limits..."
+curl -s "http://localhost:3000/admin/api/application_plans/3/usage_limits.xml?access_token=admin-token-123" | grep -E "(metric_id|value|period)"
+EOF
+
+chmod +x verify_features.sh
+./verify_features.sh
+Troubleshooting Tips
+Common Issues and Solutions
+Container startup issues:
+
+If containers fail to start, check available disk space: df -h
+Verify Docker is running: sudo systemctl status docker
+Check container logs: docker logs [container_name]
+API connection problems:
+
+Ensure all containers are on the same network: docker network ls
+Verify port accessibility: netstat -tlnp | grep 3000
+Check firewall settings if needed
+Authentication errors:
+
+Verify the access token is correct in all API calls
+Ensure the admin user has proper permissions
+Check the master domain configuration
+Database connection issues:
+
+Verify MySQL container is running and accessible
+Check database credentials and connection string
+Allow time for database initialization
+Verification Commands
+# Check all containers are running
+docker ps
+
+# Verify API is responding
+curl -s http://localhost:3000/check.txt
+
+# List all application plans
+curl -s "http://localhost:3000/admin/api/services/1/application_plans.xml?access_token=admin-token-123"
+
+# Check service metrics
+curl -s "http://localhost:3000/admin/api/services/1/metrics.xml?access_token=admin-token-123"
+Conclusion
+In this comprehensive lab, you have successfully:
+
+Mastered Application Plan Fundamentals: You learned how to create and configure application plans as the foundation of API monetization and access control. These plans serve as containers for defining how different user segments can access your APIs.
+
+Implemented Usage Quotas and Rate Limits: You configured multiple types of limits including daily quotas (1,000 calls), hourly limits (100 calls), and per-minute restrictions (10 calls). This multi-layered approach ensures fair usage and prevents API abuse while maintaining service quality.
+
+Designed Tiered Pricing Strategies: You created three distinct pricing tiers - Basic ($9.99/month), Premium ($49.99/month), and Enterprise ($199.99/month) - each with different capabilities and limits. This demonstrates how API providers can capture value from different customer segments.
+
+Configured Advanced Feature Gating: You implemented sophisticated access controls that enable or disable specific API features based on subscription levels. This included basic search, advanced analytics, data export, and real-time notifications, showing how to create compelling upgrade paths.
+
+Why This Matters: Application plans are crucial for API business success because they:
+
+Generate Revenue: Transform your API from a cost center into a profit center
+Control Access: Prevent abuse and ensure fair usage across all users
+Enable Growth: Create natural upgrade paths that grow with customer needs
+Provide Flexibility: Allow different pricing models and feature combinations
+Ensure Scalability: Manage resource consumption effectively across user tiers
+The skills you've developed in this lab are directly applicable to real-world API management scenarios and are essential for the Red Hat Certified Specialist in API Management exam. You now understand how to balance business objectives with technical constraints while providing value to API consumers at every tier.
+
+Next Steps: Consider exploring advanced topics like custom metrics, dynamic pricing rules, and integration with billing systems to further enhance your API management expertise.
