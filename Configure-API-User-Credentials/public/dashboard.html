@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>API Key Management Dashboard</title>
+    <style>
+        body { font-family: Arial, sans-serif; max-width: 700px; margin: 40px auto; padding: 0 20px; }
+        h1 { color: #222; }
+        section { margin-bottom: 30px; padding: 15px; border: 1px solid #ccc; border-radius: 6px; }
+        input, button { padding: 8px; margin: 4px 0; }
+        input { width: 95%; }
+        button { cursor: pointer; }
+        table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+        th, td { border: 1px solid #ddd; padding: 6px; text-align: left; font-size: 14px; }
+        #status { color: #b00; font-weight: bold; }
+    </style>
+</head>
+<body>
+    <h1>API Key Management Dashboard</h1>
+    <p id="status"></p>
+
+    <section id="auth-section">
+        <h2>Login</h2>
+        <input id="username" placeholder="Username" value="testuser">
+        <input id="password" placeholder="Password" type="password" value="securepassword123">
+        <button onclick="login()">Login</button>
+    </section>
+
+    <section id="keys-section" style="display:none;">
+        <h2>Your API Keys</h2>
+        <table id="keys-table">
+            <thead>
+                <tr><th>Name</th><th>Key</th><th>Expires At</th><th>Active</th><th>Actions</th></tr>
+            </thead>
+            <tbody></tbody>
+        </table>
+
+        <h3>Generate New Key</h3>
+        <input id="new-key-name" placeholder="Key name (e.g. CI Pipeline Key)">
+        <input id="new-key-days" placeholder="Expiration days" value="30">
+        <button onclick="createKey()">Generate Key</button>
+    </section>
+
+    <script>
+        const API_BASE = 'http://localhost:3000';
+        let jwtToken = null;
+
+        function setStatus(message) {
+            document.getElementById('status').textContent = message;
+        }
+
+        async function login() {
+            const username = document.getElementById('username').value;
+            const password = document.getElementById('password').value;
+
+            const response = await fetch(`${API_BASE}/api/login`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ username, password })
+            });
+
+            const data = await response.json();
+
+            if (!response.ok) {
+                setStatus(data.error || 'Login failed');
+                return;
+            }
+
+            jwtToken = data.token;
+            setStatus('Logged in as ' + data.user.username);
+            document.getElementById('keys-section').style.display = 'block';
+            await loadKeys();
+        }
+
+        async function loadKeys() {
+            const response = await fetch(`${API_BASE}/api/keys`, {
+                headers: { 'Authorization': `Bearer ${jwtToken}` }
+            });
+            const data = await response.json();
+
+            const tbody = document.querySelector('#keys-table tbody');
+            tbody.innerHTML = '';
+
+            data.apiKeys.forEach(key => {
+                const row = document.createElement('tr');
+                row.innerHTML = `
+                    <td>${key.name}</td>
+                    <td>${key.key}</td>
+                    <td>${new Date(key.expiresAt).toLocaleDateString()}</td>
+                    <td>${key.isActive ? 'Yes' : 'No'}</td>
+                    <td>
+                        <button onclick="renewKey('${key.id}')">Renew</button>
+                        <button onclick="rotateKey('${key.id}')">Rotate</button>
+                        <button onclick="revokeKey('${key.id}')">Revoke</button>
+                    </td>
+                `;
+                tbody.appendChild(row);
+            });
+        }
+
+        async function createKey() {
+            const name = document.getElementById('new-key-name').value;
+            const expirationDays = parseInt(document.getElementById('new-key-days').value, 10) || 30;
+
+            if (!name) {
+                setStatus('Key name is required');
+                return;
+            }
+
+            const response = await fetch(`${API_BASE}/api/keys`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${jwtToken}`
+                },
+                body: JSON.stringify({ name, expirationDays })
+            });
+            const data = await response.json();
+
+            if (!response.ok) {
+                setStatus(data.error || 'Failed to create key');
+                return;
+            }
+
+            setStatus(`Created key: ${data.apiKey.key}`);
+            document.getElementById('new-key-name').value = '';
+            await loadKeys();
+        }
+
+        async function renewKey(keyId) {
+            const response = await fetch(`${API_BASE}/api/keys/${keyId}/renew`, {
+                method: 'PUT',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${jwtToken}`
+                },
+                body: JSON.stringify({ extensionDays: 30 })
+            });
+            const data = await response.json();
+            setStatus(data.message || data.error);
+            await loadKeys();
+        }
+
+        async function rotateKey(keyId) {
+            const response = await fetch(`${API_BASE}/api/keys/${keyId}/rotate`, {
+                method: 'PUT',
+                headers: { 'Authorization': `Bearer ${jwtToken}` }
+            });
+            const data = await response.json();
+            setStatus(data.message ? `${data.message}. New key: ${data.newKey}` : data.error);
+            await loadKeys();
+        }
+
+        async function revokeKey(keyId) {
+            const response = await fetch(`${API_BASE}/api/keys/${keyId}`, {
+                method: 'DELETE',
+                headers: { 'Authorization': `Bearer ${jwtToken}` }
+            });
+            const data = await response.json();
+            setStatus(data.message || data.error);
+            await loadKeys();
+        }
+    </script>
+</body>
+</html>
