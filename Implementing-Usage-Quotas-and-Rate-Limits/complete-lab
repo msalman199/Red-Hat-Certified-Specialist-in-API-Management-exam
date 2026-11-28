@@ -1,0 +1,550 @@
+Lab 2: Implementing Usage Quotas and Rate Limits
+Objectives
+By the end of this lab, students will be able to:
+
+Understand the concepts of API usage quotas and rate limiting
+Implement call rate limits and set quotas for usage within an application plan
+Configure burst controls for handling temporary spikes in API usage
+Test API calls with rate limiting mechanisms in place
+Monitor and analyze rate limiting behavior using open-source tools
+Troubleshoot common rate limiting issues
+Prerequisites
+Before starting this lab, students should have:
+
+Basic understanding of REST APIs and HTTP protocols
+Familiarity with Linux command line operations
+Knowledge of JSON format and basic networking concepts
+Understanding of API management concepts from Lab 1
+Basic knowledge of Docker containers (helpful but not required)
+Lab Environment
+Al Nafi provides pre-configured Linux-based cloud machines for this lab. Simply click Start Lab to access your environment. No need to build your own VM or install additional software - everything is ready to use.
+
+Your lab environment includes:
+
+Ubuntu 20.04 LTS with Docker pre-installed
+Kong API Gateway (open-source version)
+Redis for rate limiting storage
+curl and other testing utilities
+Sample API applications
+Task 1: Setting Up the Rate Limiting Environment
+Subtask 1.1: Initialize Kong API Gateway with Redis
+First, let's set up Kong with Redis as the rate limiting data store.
+
+Start the lab environment by clicking the Start Lab button
+
+Open a terminal and verify Docker is running:
+
+sudo systemctl status docker
+Create a Docker network for our services:
+docker network create kong-net
+Start Redis container for rate limiting storage:
+docker run -d --name redis \
+  --network=kong-net \
+  -p 6379:6379 \
+  redis:7-alpine
+Start Kong database (PostgreSQL):
+docker run -d --name kong-database \
+  --network=kong-net \
+  -p 5432:5432 \
+  -e "POSTGRES_USER=kong" \
+  -e "POSTGRES_DB=kong" \
+  -e "POSTGRES_PASSWORD=kongpass" \
+  postgres:13
+Initialize Kong database:
+docker run --rm --network=kong-net \
+  -e "KONG_DATABASE=postgres" \
+  -e "KONG_PG_HOST=kong-database" \
+  -e "KONG_PG_USER=kong" \
+  -e "KONG_PG_PASSWORD=kongpass" \
+  kong:3.4 kong migrations bootstrap
+Start Kong Gateway:
+docker run -d --name kong \
+  --network=kong-net \
+  -e "KONG_DATABASE=postgres" \
+  -e "KONG_PG_HOST=kong-database" \
+  -e "KONG_PG_USER=kong" \
+  -e "KONG_PG_PASSWORD=kongpass" \
+  -e "KONG_PROXY_ACCESS_LOG=/dev/stdout" \
+  -e "KONG_ADMIN_ACCESS_LOG=/dev/stdout" \
+  -e "KONG_PROXY_ERROR_LOG=/dev/stderr" \
+  -e "KONG_ADMIN_ERROR_LOG=/dev/stderr" \
+  -e "KONG_ADMIN_LISTEN=0.0.0.0:8001" \
+  -e "KONG_ADMIN_GUI_URL=http://localhost:8002" \
+  -p 8000:8000 \
+  -p 8443:8443 \
+  -p 8001:8001 \
+  -p 8444:8444 \
+  kong:3.4
+Subtask 1.2: Create a Sample API Service
+Start a simple HTTP service for testing:
+docker run -d --name httpbin \
+  --network=kong-net \
+  -p 8080:80 \
+  kennethreitz/httpbin
+Register the service with Kong:
+curl -i -X POST http://localhost:8001/services/ \
+  --data "name=httpbin-service" \
+  --data "url=http://httpbin:80"
+Create a route for the service:
+curl -i -X POST http://localhost:8001/services/httpbin-service/routes \
+  --data "hosts[]=api.example.com" \
+  --data "paths[]=/api"
+Test the basic setup:
+curl -i -X GET http://localhost:8000/api/get \
+  --header "Host: api.example.com"
+Task 2: Implementing Basic Rate Limits and Usage Quotas
+Subtask 2.1: Configure Rate Limiting Plugin
+Add rate limiting plugin to the service with basic limits:
+curl -i -X POST http://localhost:8001/services/httpbin-service/plugins \
+  --data "name=rate-limiting" \
+  --data "config.minute=10" \
+  --data "config.hour=100" \
+  --data "config.day=1000" \
+  --data "config.policy=redis" \
+  --data "config.redis_host=redis" \
+  --data "config.redis_port=6379"
+Verify the plugin configuration:
+curl -i -X GET http://localhost:8001/services/httpbin-service/plugins
+Subtask 2.2: Test Basic Rate Limiting
+Create a test script to simulate API calls:
+cat > test_rate_limit.sh << 'EOF'
+#!/bin/bash
+
+echo "Testing rate limits..."
+echo "Making 15 requests (limit is 10 per minute)"
+
+for i in {1..15}; do
+  echo "Request $i:"
+  response=$(curl -s -w "HTTP_CODE:%{http_code}\n" \
+    -X GET http://localhost:8000/api/get \
+    --header "Host: api.example.com")
+  
+  echo "$response" | grep -E "(HTTP_CODE|X-RateLimit)"
+  echo "---"
+  sleep 1
+done
+EOF
+
+chmod +x test_rate_limit.sh
+Run the test script:
+./test_rate_limit.sh
+Observe the rate limiting headers in the responses:
+X-RateLimit-Limit-Minute: Shows the limit per minute
+X-RateLimit-Remaining-Minute: Shows remaining requests
+HTTP 429 status when limit is exceeded
+Subtask 2.3: Implement Consumer-Based Quotas
+Create API consumers for different usage tiers:
+# Create a basic tier consumer
+curl -i -X POST http://localhost:8001/consumers/ \
+  --data "username=basic-user" \
+  --data "custom_id=basic-001"
+
+# Create a premium tier consumer
+curl -i -X POST http://localhost:8001/consumers/ \
+  --data "username=premium-user" \
+  --data "custom_id=premium-001"
+Generate API keys for consumers:
+# API key for basic user
+curl -i -X POST http://localhost:8001/consumers/basic-user/key-auth \
+  --data "key=basic-api-key-123"
+
+# API key for premium user
+curl -i -X POST http://localhost:8001/consumers/premium-user/key-auth \
+  --data "key=premium-api-key-456"
+Add key authentication plugin:
+curl -i -X POST http://localhost:8001/services/httpbin-service/plugins \
+  --data "name=key-auth" \
+  --data "config.key_names[]=apikey"
+Configure different rate limits for each consumer:
+# Basic user limits (lower tier)
+curl -i -X POST http://localhost:8001/consumers/basic-user/plugins \
+  --data "name=rate-limiting" \
+  --data "config.minute=5" \
+  --data "config.hour=50" \
+  --data "config.day=500" \
+  --data "config.policy=redis" \
+  --data "config.redis_host=redis"
+
+# Premium user limits (higher tier)
+curl -i -X POST http://localhost:8001/consumers/premium-user/plugins \
+  --data "name=rate-limiting" \
+  --data "config.minute=50" \
+  --data "config.hour=500" \
+  --data "config.day=5000" \
+  --data "config.policy=redis" \
+  --data "config.redis_host=redis"
+Task 3: Implementing Burst Controls for Traffic Spikes
+Subtask 3.1: Configure Advanced Rate Limiting with Burst Support
+Remove existing rate limiting plugins to avoid conflicts:
+# Get plugin IDs
+curl -s http://localhost:8001/services/httpbin-service/plugins | jq '.data[] | select(.name=="rate-limiting") | .id'
+
+# Remove service-level rate limiting (replace PLUGIN_ID with actual ID)
+# curl -i -X DELETE http://localhost:8001/plugins/PLUGIN_ID
+Install Kong Rate Limiting Advanced plugin (simulated with burst configuration):
+curl -i -X POST http://localhost:8001/services/httpbin-service/plugins \
+  --data "name=rate-limiting" \
+  --data "config.second=2" \
+  --data "config.minute=10" \
+  --data "config.hour=100" \
+  --data "config.policy=redis" \
+  --data "config.redis_host=redis" \
+  --data "config.hide_client_headers=false"
+Subtask 3.2: Create Burst Testing Script
+Create a burst test script:
+cat > burst_test.sh << 'EOF'
+#!/bin/bash
+
+echo "Testing burst controls..."
+echo "Sending rapid requests to simulate traffic spike"
+
+# Function to make rapid requests
+burst_test() {
+  local api_key=$1
+  local user_type=$2
+  local num_requests=$3
+  
+  echo "Testing $user_type with $num_requests rapid requests..."
+  
+  for i in $(seq 1 $num_requests); do
+    response=$(curl -s -w "HTTP_CODE:%{http_code}" \
+      -X GET "http://localhost:8000/api/get" \
+      --header "Host: api.example.com" \
+      --header "apikey: $api_key")
+    
+    http_code=$(echo "$response" | grep -o "HTTP_CODE:[0-9]*" | cut -d: -f2)
+    
+    if [ "$http_code" = "429" ]; then
+      echo "Request $i: RATE LIMITED (429)"
+      break
+    else
+      echo "Request $i: SUCCESS ($http_code)"
+    fi
+  done
+  echo "---"
+}
+
+# Test basic user burst
+burst_test "basic-api-key-123" "Basic User" 10
+
+sleep 5
+
+# Test premium user burst
+burst_test "premium-api-key-456" "Premium User" 15
+
+EOF
+
+chmod +x burst_test.sh
+Run the burst test:
+./burst_test.sh
+Subtask 3.3: Implement Sliding Window Rate Limiting
+Create a more sophisticated rate limiting configuration:
+cat > sliding_window_config.json << 'EOF'
+{
+  "name": "rate-limiting",
+  "config": {
+    "minute": 20,
+    "hour": 200,
+    "policy": "redis",
+    "redis_host": "redis",
+    "redis_port": 6379,
+    "fault_tolerant": true,
+    "hide_client_headers": false
+  }
+}
+EOF
+Apply the configuration:
+curl -i -X POST http://localhost:8001/services/httpbin-service/plugins \
+  -H "Content-Type: application/json" \
+  -d @sliding_window_config.json
+Task 4: Testing and Monitoring Rate Limits
+Subtask 4.1: Comprehensive Rate Limit Testing
+Create a comprehensive test suite:
+cat > comprehensive_test.sh << 'EOF'
+#!/bin/bash
+
+# Colors for output
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+NC='\033[0m' # No Color
+
+# Function to test rate limits
+test_rate_limits() {
+  local api_key=$1
+  local user_type=$2
+  local expected_limit=$3
+  
+  echo -e "${YELLOW}Testing $user_type (Expected limit: $expected_limit/min)${NC}"
+  
+  success_count=0
+  rate_limited_count=0
+  
+  for i in $(seq 1 $((expected_limit + 5))); do
+    response=$(curl -s -w "HTTP_CODE:%{http_code}\nX-RateLimit-Remaining:%{header_x-ratelimit-remaining-minute}" \
+      -X GET "http://localhost:8000/api/get" \
+      --header "Host: api.example.com" \
+      --header "apikey: $api_key")
+    
+    http_code=$(echo "$response" | grep "HTTP_CODE" | cut -d: -f2)
+    remaining=$(echo "$response" | grep "X-RateLimit-Remaining" | cut -d: -f2)
+    
+    if [ "$http_code" = "200" ]; then
+      success_count=$((success_count + 1))
+      echo -e "Request $i: ${GREEN}SUCCESS${NC} (Remaining: $remaining)"
+    elif [ "$http_code" = "429" ]; then
+      rate_limited_count=$((rate_limited_count + 1))
+      echo -e "Request $i: ${RED}RATE LIMITED${NC}"
+    fi
+    
+    sleep 0.5
+  done
+  
+  echo -e "${YELLOW}Results for $user_type:${NC}"
+  echo -e "Successful requests: ${GREEN}$success_count${NC}"
+  echo -e "Rate limited requests: ${RED}$rate_limited_count${NC}"
+  echo "---"
+}
+
+# Test different user types
+test_rate_limits "basic-api-key-123" "Basic User" 5
+sleep 10
+test_rate_limits "premium-api-key-456" "Premium User" 50
+
+EOF
+
+chmod +x comprehensive_test.sh
+Run the comprehensive test:
+./comprehensive_test.sh
+Subtask 4.2: Monitor Rate Limiting with Redis
+Connect to Redis to monitor rate limiting data:
+docker exec -it redis redis-cli
+Inside Redis CLI, examine rate limiting keys:
+# List all keys related to rate limiting
+KEYS *rate*
+
+# Check specific rate limit counters
+KEYS *httpbin-service*
+
+# Exit Redis CLI
+EXIT
+Create a monitoring script:
+cat > monitor_rate_limits.sh << 'EOF'
+#!/bin/bash
+
+echo "Monitoring rate limit data in Redis..."
+
+while true; do
+  echo "=== Rate Limiting Status $(date) ==="
+  
+  # Get rate limiting keys from Redis
+  keys=$(docker exec redis redis-cli KEYS "*rate*" 2>/dev/null)
+  
+  if [ -n "$keys" ]; then
+    echo "Active rate limiting keys:"
+    echo "$keys"
+    
+    # Get values for each key
+    for key in $keys; do
+      if [ -n "$key" ]; then
+        value=$(docker exec redis redis-cli GET "$key" 2>/dev/null)
+        ttl=$(docker exec redis redis-cli TTL "$key" 2>/dev/null)
+        echo "  $key: $value (TTL: ${ttl}s)"
+      fi
+    done
+  else
+    echo "No active rate limiting keys found"
+  fi
+  
+  echo "---"
+  sleep 5
+done
+EOF
+
+chmod +x monitor_rate_limits.sh
+Subtask 4.3: Test Error Handling and Recovery
+Create an error handling test:
+cat > error_handling_test.sh << 'EOF'
+#!/bin/bash
+
+echo "Testing error handling and recovery..."
+
+# Function to test API behavior during rate limiting
+test_error_handling() {
+  echo "1. Testing rate limit exceeded scenario..."
+  
+  # Make requests until rate limited
+  for i in {1..15}; do
+    response=$(curl -s -w "HTTP_CODE:%{http_code}" \
+      -X GET "http://localhost:8000/api/get" \
+      --header "Host: api.example.com" \
+      --header "apikey: basic-api-key-123")
+    
+    http_code=$(echo "$response" | grep -o "HTTP_CODE:[0-9]*" | cut -d: -f2)
+    
+    if [ "$http_code" = "429" ]; then
+      echo "Rate limit reached at request $i"
+      
+      # Check error response body
+      error_response=$(curl -s \
+        -X GET "http://localhost:8000/api/get" \
+        --header "Host: api.example.com" \
+        --header "apikey: basic-api-key-123")
+      
+      echo "Error response: $error_response"
+      break
+    fi
+  done
+  
+  echo "2. Testing recovery after rate limit window..."
+  echo "Waiting 60 seconds for rate limit to reset..."
+  
+  # Wait for rate limit to reset (in production, this would be based on your window)
+  sleep 10  # Shortened for lab purposes
+  
+  # Test if requests work again
+  recovery_response=$(curl -s -w "HTTP_CODE:%{http_code}" \
+    -X GET "http://localhost:8000/api/get" \
+    --header "Host: api.example.com" \
+    --header "apikey: basic-api-key-123")
+  
+  recovery_code=$(echo "$recovery_response" | grep -o "HTTP_CODE:[0-9]*" | cut -d: -f2)
+  
+  if [ "$recovery_code" = "200" ]; then
+    echo "✓ Successfully recovered from rate limiting"
+  else
+    echo "✗ Failed to recover from rate limiting"
+  fi
+}
+
+test_error_handling
+EOF
+
+chmod +x error_handling_test.sh
+Run the error handling test:
+./error_handling_test.sh
+Task 5: Advanced Rate Limiting Scenarios
+Subtask 5.1: Implement IP-Based Rate Limiting
+Add IP-based rate limiting alongside consumer-based limits:
+curl -i -X POST http://localhost:8001/routes \
+  --data "hosts[]=public.api.com" \
+  --data "paths[]=/public" \
+  --data "service.id=$(curl -s http://localhost:8001/services/httpbin-service | jq -r '.id')"
+
+# Get the route ID for the public route
+PUBLIC_ROUTE_ID=$(curl -s http://localhost:8001/routes | jq -r '.data[] | select(.hosts[]=="public.api.com") | .id')
+
+# Add IP-based rate limiting to public route
+curl -i -X POST http://localhost:8001/routes/$PUBLIC_ROUTE_ID/plugins \
+  --data "name=rate-limiting" \
+  --data "config.minute=3" \
+  --data "config.hour=30" \
+  --data "config.policy=redis" \
+  --data "config.redis_host=redis" \
+  --data "config.limit_by=ip"
+Test IP-based rate limiting:
+echo "Testing IP-based rate limiting..."
+for i in {1..5}; do
+  echo "Request $i:"
+  curl -s -w "HTTP_CODE:%{http_code}\n" \
+    -X GET "http://localhost:8000/public/get" \
+    --header "Host: public.api.com"
+  echo "---"
+done
+Subtask 5.2: Configure Custom Rate Limiting Headers
+Create a custom plugin configuration with detailed headers:
+cat > custom_headers_config.json << 'EOF'
+{
+  "name": "rate-limiting",
+  "config": {
+    "minute": 15,
+    "hour": 150,
+    "policy": "redis",
+    "redis_host": "redis",
+    "redis_port": 6379,
+    "hide_client_headers": false,
+    "fault_tolerant": true
+  }
+}
+EOF
+
+curl -i -X POST http://localhost:8001/consumers/premium-user/plugins \
+  -H "Content-Type: application/json" \
+  -d @custom_headers_config.json
+Test and examine custom headers:
+echo "Testing custom rate limiting headers..."
+response=$(curl -s -i \
+  -X GET "http://localhost:8000/api/get" \
+  --header "Host: api.example.com" \
+  --header "apikey: premium-api-key-456")
+
+echo "$response" | grep -i "x-ratelimit"
+Troubleshooting Common Issues
+Issue 1: Rate Limiting Not Working
+Symptoms: API calls are not being rate limited despite configuration
+
+Solutions:
+
+Check plugin configuration:
+curl -s http://localhost:8001/services/httpbin-service/plugins | jq '.data[] | select(.name=="rate-limiting")'
+Verify Redis connectivity:
+docker exec kong ping redis
+Check Redis for rate limiting keys:
+docker exec redis redis-cli KEYS "*"
+Issue 2: Inconsistent Rate Limiting
+Symptoms: Rate limits behave differently than expected
+
+Solutions:
+
+Check for multiple rate limiting plugins:
+curl -s http://localhost:8001/plugins | jq '.data[] | select(.name=="rate-limiting")'
+Verify time synchronization:
+date
+docker exec kong date
+docker exec redis date
+Issue 3: Rate Limits Too Restrictive
+Symptoms: Legitimate traffic is being blocked
+
+Solutions:
+
+Adjust rate limiting parameters:
+# Update existing plugin (replace PLUGIN_ID)
+curl -i -X PATCH http://localhost:8001/plugins/PLUGIN_ID \
+  --data "config.minute=50" \
+  --data "config.hour=500"
+Implement burst allowances by using shorter time windows with higher limits
+Conclusion
+In this lab, you have successfully implemented comprehensive usage quotas and rate limits for API management. Here's what you accomplished:
+
+Key Achievements
+Set up a complete rate limiting environment using Kong API Gateway with Redis as the storage backend
+Implemented basic rate limits with per-minute, per-hour, and per-day quotas
+Created consumer-based quotas with different tiers (basic and premium users)
+Configured burst controls to handle temporary traffic spikes gracefully
+Tested various rate limiting scenarios including error handling and recovery
+Implemented advanced features like IP-based rate limiting and custom headers
+Learned monitoring techniques to track rate limiting behavior in real-time
+Why This Matters
+Rate limiting and usage quotas are critical for:
+
+Protecting your API infrastructure from abuse and overuse
+Ensuring fair usage among different consumers
+Monetizing APIs through tiered service levels
+Maintaining service quality during traffic spikes
+Preventing denial-of-service attacks and resource exhaustion
+Real-World Applications
+The skills you've learned apply directly to:
+
+Enterprise API management where different customers have different usage allowances
+Public API services that need to prevent abuse while allowing legitimate usage
+Microservices architectures where internal services need protection from cascading failures
+SaaS platforms that offer different service tiers based on usage limits
+Next Steps
+To further enhance your API management skills:
+
+Explore advanced rate limiting algorithms like sliding window and token bucket
+Learn about distributed rate limiting across multiple API gateway instances
+Implement dynamic rate limiting based on real-time metrics
+Study rate limiting analytics and reporting for business insights
+Practice rate limiting in different scenarios like GraphQL APIs and WebSocket connections
+This lab has provided you with practical, hands-on experience in implementing robust rate limiting solutions using open-source tools, preparing you for real-world API management challenges and the Red Hat Certified Specialist in API Management exam.

@@ -1,0 +1,12 @@
+{
+  "name": "rate-limiting",
+  "config": {
+    "minute": 15,
+    "hour": 150,
+    "policy": "redis",
+    "redis_host": "redis",
+    "redis_port": 6379,
+    "hide_client_headers": false,
+    "fault_tolerant": true
+  }
+}
