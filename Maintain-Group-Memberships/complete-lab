@@ -1,0 +1,339 @@
+Lab 7: Maintain Group Memberships
+Objectives
+By the end of this lab, students will be able to:
+
+Create and configure user groups for different organizational roles
+Assign appropriate permissions to groups for secure access control
+Manage group memberships effectively for team segregation
+Implement role-based access control using Linux group management
+Understand the principles of least privilege through group-based permissions
+Troubleshoot common group membership and permission issues
+Prerequisites
+Before starting this lab, students should have:
+
+Basic understanding of Linux command line interface
+Familiarity with file and directory permissions in Linux
+Knowledge of user account management concepts
+Understanding of sudo privileges and administrative access
+Basic knowledge of text editors (nano, vim, or gedit)
+Lab Environment Setup
+Ready-to-Use Cloud Machines: Al Nafi provides Linux-based cloud machines for this lab. Simply click Start Lab to access your pre-configured environment. No need to build your own VM or install additional software.
+
+Your lab environment includes:
+
+Ubuntu 20.04 LTS or CentOS 8 Linux system
+Root access for administrative tasks
+Pre-installed system utilities for group management
+Sample users and directories for practice
+Task 1: Create User Groups
+Subtask 1.1: Create Developer Group
+First, we'll create a group for developers who need access to development resources.
+
+Check existing groups to avoid conflicts:
+cat /etc/group | grep -E "(developers|admins)"
+Create the developers group:
+sudo groupadd developers
+Verify the group was created:
+getent group developers
+Expected output should show:
+
+developers:x:1001:
+Subtask 1.2: Create Admin Group
+Create the admins group:
+sudo groupadd admins
+Verify the admin group creation:
+getent group admins
+List all groups to confirm both groups exist:
+cat /etc/group | tail -5
+Subtask 1.3: Create Additional Specialized Groups
+For better organization, let's create more specific groups:
+
+Create a testing group:
+sudo groupadd testers
+Create a database group:
+sudo groupadd dbadmins
+Verify all groups were created:
+getent group | grep -E "(developers|admins|testers|dbadmins)"
+Task 2: Assign Permissions to Groups
+Subtask 2.1: Create Directory Structure
+First, we'll create directories that different groups will need access to:
+
+Create project directories:
+sudo mkdir -p /opt/projects/{development,testing,database,admin}
+sudo mkdir -p /var/log/applications
+sudo mkdir -p /etc/applications
+Create sample files for testing:
+sudo touch /opt/projects/development/app.py
+sudo touch /opt/projects/testing/test_suite.sh
+sudo touch /opt/projects/database/schema.sql
+sudo touch /opt/projects/admin/config.conf
+Subtask 2.2: Assign Group Ownership
+Assign development directory to developers group:
+sudo chgrp -R developers /opt/projects/development
+Assign testing directory to testers group:
+sudo chgrp -R testers /opt/projects/testing
+Assign database directory to dbadmins group:
+sudo chgrp -R dbadmins /opt/projects/database
+Assign admin directory to admins group:
+sudo chgrp -R admins /opt/projects/admin
+Subtask 2.3: Set Group Permissions
+Set read, write, and execute permissions for developers group:
+sudo chmod -R 770 /opt/projects/development
+Set permissions for testers group:
+sudo chmod -R 770 /opt/projects/testing
+Set permissions for database admins:
+sudo chmod -R 770 /opt/projects/database
+Set permissions for admins group:
+sudo chmod -R 770 /opt/projects/admin
+Verify permissions are set correctly:
+ls -la /opt/projects/
+Expected output should show group ownership and permissions like:
+
+drwxrwx--- 2 root developers 4096 date development
+drwxrwx--- 2 root testers    4096 date testing
+drwxrwx--- 2 root dbadmins   4096 date database
+drwxrwx--- 2 root admins     4096 date admin
+Subtask 2.4: Configure Advanced Group Permissions
+Set sticky bit on shared directories to prevent users from deleting others' files:
+sudo chmod +t /opt/projects/development
+sudo chmod +t /opt/projects/testing
+Create a shared log directory with group write access:
+sudo chgrp developers /var/log/applications
+sudo chmod 775 /var/log/applications
+Set default group permissions using ACLs (if available):
+# Check if ACL is supported
+sudo setfacl -d -m g:developers:rwx /opt/projects/development 2>/dev/null || echo "ACL not available, using standard permissions"
+Task 3: Manage Group Memberships for Team Segregation
+Subtask 3.1: Create Test Users
+First, let's create some test users to demonstrate group management:
+
+Create developer users:
+sudo useradd -m -s /bin/bash alice
+sudo useradd -m -s /bin/bash bob
+sudo passwd alice
+sudo passwd bob
+Create admin users:
+sudo useradd -m -s /bin/bash charlie
+sudo useradd -m -s /bin/bash diana
+sudo passwd charlie
+sudo passwd diana
+Create tester users:
+sudo useradd -m -s /bin/bash eve
+sudo passwd eve
+Subtask 3.2: Add Users to Primary Groups
+Add users to developers group:
+sudo usermod -a -G developers alice
+sudo usermod -a -G developers bob
+Add users to admins group:
+sudo usermod -a -G admins charlie
+sudo usermod -a -G admins diana
+Add user to testers group:
+sudo usermod -a -G testers eve
+Verify group memberships:
+groups alice
+groups bob
+groups charlie
+groups diana
+groups eve
+Subtask 3.3: Implement Cross-Functional Access
+Some users may need access to multiple groups for cross-functional work:
+
+Add alice to testers group (developer who also tests):
+sudo usermod -a -G testers alice
+Add charlie to developers group (admin who also develops):
+sudo usermod -a -G developers charlie
+Add diana to dbadmins group (admin who manages databases):
+sudo usermod -a -G dbadmins diana
+Verify multi-group memberships:
+id alice
+id charlie
+id diana
+Subtask 3.4: Test Group Access
+Switch to alice user and test access:
+sudo su - alice
+cd /opt/projects/development
+touch alice_test.txt
+ls -la
+exit
+Switch to charlie user and test admin access:
+sudo su - charlie
+cd /opt/projects/admin
+touch charlie_config.txt
+cd /opt/projects/development
+touch charlie_dev.txt
+ls -la
+exit
+Test restricted access with eve:
+sudo su - eve
+cd /opt/projects/testing
+touch eve_test.txt
+# This should work
+
+cd /opt/projects/development
+touch eve_dev.txt
+# This should fail with permission denied
+exit
+Subtask 3.5: Remove Users from Groups
+Sometimes you need to remove users from groups for security or organizational changes:
+
+Remove alice from testers group:
+sudo gpasswd -d alice testers
+Verify removal:
+groups alice
+Remove charlie from developers group:
+sudo gpasswd -d charlie developers
+Verify the change:
+id charlie
+Subtask 3.6: Advanced Group Management
+Create a group with specific GID:
+sudo groupadd -g 2000 contractors
+Add password to a group (rarely used but available):
+sudo gpasswd contractors
+Set group administrators:
+sudo gpasswd -A diana admins
+View group information:
+getent group contractors
+getent group admins
+Task 4: Implement Group-Based Security Policies
+Subtask 4.1: Configure Sudo Access by Group
+Edit sudoers file safely:
+sudo visudo
+Add group-based sudo rules (add these lines to the sudoers file):
+# Allow admins group to run all commands
+%admins ALL=(ALL:ALL) ALL
+
+# Allow developers to restart web services only
+%developers ALL=(ALL) NOPASSWD: /bin/systemctl restart apache2, /bin/systemctl restart nginx
+
+# Allow dbadmins to manage database services
+%dbadmins ALL=(ALL) NOPASSWD: /bin/systemctl * mysql, /bin/systemctl * postgresql
+Test sudo access:
+sudo su - charlie
+sudo systemctl status ssh
+exit
+Subtask 4.2: Configure Group-Based File Access Controls
+Create sensitive configuration directory:
+sudo mkdir -p /etc/sensitive
+sudo touch /etc/sensitive/api_keys.conf
+Restrict access to admins only:
+sudo chgrp admins /etc/sensitive
+sudo chmod 750 /etc/sensitive
+sudo chmod 640 /etc/sensitive/api_keys.conf
+Test access controls:
+# Test as admin user
+sudo su - charlie
+cat /etc/sensitive/api_keys.conf
+exit
+
+# Test as developer user
+sudo su - alice
+cat /etc/sensitive/api_keys.conf  # Should fail
+exit
+Task 5: Monitor and Audit Group Activities
+Subtask 5.1: Set Up Group Activity Logging
+Create audit script for group activities:
+sudo nano /usr/local/bin/group_audit.sh
+Add the following script content:
+#!/bin/bash
+# Group Activity Audit Script
+
+echo "=== Group Membership Audit Report ===" > /var/log/group_audit.log
+echo "Generated on: $(date)" >> /var/log/group_audit.log
+echo "" >> /var/log/group_audit.log
+
+echo "Active Groups:" >> /var/log/group_audit.log
+getent group | grep -E "(developers|admins|testers|dbadmins)" >> /var/log/group_audit.log
+echo "" >> /var/log/group_audit.log
+
+echo "Group Memberships:" >> /var/log/group_audit.log
+for group in developers admins testers dbadmins; do
+    echo "Members of $group:" >> /var/log/group_audit.log
+    getent group $group | cut -d: -f4 >> /var/log/group_audit.log
+    echo "" >> /var/log/group_audit.log
+done
+
+echo "Directory Permissions:" >> /var/log/group_audit.log
+ls -la /opt/projects/ >> /var/log/group_audit.log
+Make script executable and run it:
+sudo chmod +x /usr/local/bin/group_audit.sh
+sudo /usr/local/bin/group_audit.sh
+View audit report:
+sudo cat /var/log/group_audit.log
+Subtask 5.2: Set Up Automated Group Monitoring
+Create cron job for regular auditing:
+sudo crontab -e
+Add daily audit job:
+0 2 * * * /usr/local/bin/group_audit.sh
+Verify cron job was added:
+sudo crontab -l
+Troubleshooting Common Issues
+Issue 1: Permission Denied Errors
+Problem: Users cannot access directories despite being in the correct group.
+
+Solution:
+
+Check if user is actually in the group:
+groups username
+Verify directory permissions:
+ls -la /path/to/directory
+User may need to log out and back in for group changes to take effect:
+newgrp groupname
+Issue 2: Group Not Found
+Problem: Commands return "group not found" errors.
+
+Solution:
+
+Verify group exists:
+getent group groupname
+Check for typos in group name
+Recreate group if necessary:
+sudo groupadd groupname
+Issue 3: Cannot Remove User from Group
+Problem: User still appears in group after removal attempt.
+
+Solution:
+
+Use correct removal command:
+sudo gpasswd -d username groupname
+Check if user's primary group is the one you're trying to remove from:
+id username
+If it's the primary group, change it first:
+sudo usermod -g newprimarygroup username
+Verification and Testing
+Final Verification Steps
+Verify all groups were created:
+getent group | grep -E "(developers|admins|testers|dbadmins|contractors)"
+Check user group memberships:
+for user in alice bob charlie diana eve; do
+    echo "User $user groups:"
+    groups $user
+    echo ""
+done
+Test directory access permissions:
+sudo su - alice
+cd /opt/projects/development && touch test_file.txt && echo "Developer access: OK"
+cd /opt/projects/admin && touch test_file.txt 2>/dev/null || echo "Admin access: Restricted (OK)"
+exit
+Verify sudo permissions:
+sudo su - charlie
+sudo systemctl status ssh >/dev/null && echo "Admin sudo access: OK"
+exit
+Conclusion
+In this comprehensive lab, you have successfully:
+
+Created multiple user groups including developers, admins, testers, and dbadmins for proper organizational structure
+Assigned appropriate permissions to each group using Linux file permissions and ownership
+Managed group memberships by adding and removing users from groups as needed
+Implemented role-based access control through group-based sudo permissions
+Set up monitoring and auditing for group activities and memberships
+Learned troubleshooting techniques for common group management issues
+Why This Matters: Group-based access control is fundamental to system security and organizational efficiency. By properly managing group memberships, you ensure that users have exactly the permissions they need to do their jobs while maintaining security through the principle of least privilege. This approach scales well in enterprise environments and is essential for compliance with security standards.
+
+Real-World Applications: The skills learned in this lab directly apply to:
+
+Managing development teams in software companies
+Implementing security policies in enterprise environments
+Maintaining compliance with regulatory requirements
+Scaling user access management in growing organizations
+Implementing DevOps practices with proper access controls
+The group management techniques you've mastered here form the foundation for more advanced topics like LDAP integration, Active Directory management, and automated user provisioning systems.
