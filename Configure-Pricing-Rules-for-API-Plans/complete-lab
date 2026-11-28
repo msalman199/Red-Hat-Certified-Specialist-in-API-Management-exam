@@ -1,0 +1,538 @@
+Lab 3: Configure Pricing Rules for API Plans
+Objectives
+By the end of this lab, you will be able to:
+
+Set up fixed pricing for API usage with base subscription fees
+Create variable pricing based on actual API consumption
+Implement tiered pricing with different rates based on usage thresholds
+Configure and test different pricing models using open-source API management tools
+Understand how pricing rules affect API monetization strategies
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of REST APIs and HTTP methods
+Familiarity with Linux command line operations
+Knowledge of JSON format and basic configuration files
+Understanding of API management concepts (plans, applications, metrics)
+Completion of previous API management labs or equivalent experience
+Lab Environment Setup
+Ready-to-Use Cloud Machines: Al Nafi provides pre-configured Linux-based cloud machines for this lab. Simply click Start Lab to access your environment - no need to build your own VM or install software.
+
+Your lab environment includes:
+
+3scale API Management Platform (open-source version)
+Kong Gateway (community edition)
+PostgreSQL database for configuration storage
+Redis for caching and rate limiting
+Sample API applications for testing
+Task 1: Define Fixed Pricing for API Usage
+Fixed pricing provides a base subscription fee regardless of usage volume. This model is ideal for predictable revenue streams.
+
+Subtask 1.1: Access the API Management Console
+Open your terminal and verify the 3scale services are running:
+sudo systemctl status 3scale-api-management
+Access the 3scale admin portal:
+# Open browser to the admin console
+firefox http://localhost:3000/admin &
+Login with the default credentials:
+Username: admin
+Password: admin123
+Subtask 1.2: Create a Basic Application Plan
+Navigate to Applications > Application Plans in the admin console
+
+Click Create Application Plan and configure:
+
+Name: Basic Fixed Plan
+System Name: basic_fixed_plan
+Description: Fixed monthly subscription with unlimited API calls
+Create the plan configuration file:
+
+# Create plan configuration
+cat > /opt/3scale/basic_fixed_plan.json << 'EOF'
+{
+  "application_plan": {
+    "name": "Basic Fixed Plan",
+    "system_name": "basic_fixed_plan",
+    "state": "published",
+    "approval_required": false,
+    "trial_period_days": 0,
+    "setup_fee": "0.00",
+    "cost_per_month": "29.99",
+    "cancellation_period": 0,
+    "pricing_rules": [
+      {
+        "metric_system_name": "hits",
+        "cost_per_unit": "0.00",
+        "min": 1,
+        "max": 999999
+      }
+    ]
+  }
+}
+EOF
+Subtask 1.3: Configure Fixed Pricing Rules
+Apply the fixed pricing configuration:
+# Import the plan using 3scale API
+curl -X POST "http://localhost:3000/admin/api/application_plans.json" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -d @/opt/3scale/basic_fixed_plan.json
+Verify the plan creation:
+# List all application plans
+curl -X GET "http://localhost:3000/admin/api/application_plans.json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" | jq '.'
+Set up the pricing rule details:
+# Create pricing rule for unlimited usage
+cat > /opt/3scale/fixed_pricing_rule.json << 'EOF'
+{
+  "pricing_rule": {
+    "metric_id": 1,
+    "cost_per_unit": "0.00",
+    "min": 1,
+    "max": 999999
+  }
+}
+EOF
+Subtask 1.4: Test Fixed Pricing Configuration
+Create a test application under the fixed plan:
+# Create test application
+curl -X POST "http://localhost:3000/admin/api/accounts/1/applications.json" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -d '{
+    "application": {
+      "name": "Fixed Plan Test App",
+      "description": "Testing fixed pricing model",
+      "plan_id": "basic_fixed_plan"
+    }
+  }'
+Verify the pricing calculation:
+# Check application billing
+curl -X GET "http://localhost:3000/admin/api/accounts/1/invoices.json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" | jq '.invoices[0].cost'
+Task 2: Create Variable Pricing Based on Usage
+Variable pricing charges customers based on their actual API consumption, providing a pay-as-you-go model.
+
+Subtask 2.1: Design Variable Pricing Structure
+Create a variable pricing plan configuration:
+# Create variable pricing plan
+cat > /opt/3scale/variable_pricing_plan.json << 'EOF'
+{
+  "application_plan": {
+    "name": "Pay-Per-Use Plan",
+    "system_name": "pay_per_use_plan",
+    "state": "published",
+    "approval_required": false,
+    "trial_period_days": 7,
+    "setup_fee": "5.00",
+    "cost_per_month": "0.00",
+    "cancellation_period": 0,
+    "pricing_rules": [
+      {
+        "metric_system_name": "hits",
+        "cost_per_unit": "0.01",
+        "min": 1,
+        "max": 999999
+      },
+      {
+        "metric_system_name": "data_transfer",
+        "cost_per_unit": "0.05",
+        "min": 1,
+        "max": 999999
+      }
+    ]
+  }
+}
+EOF
+Subtask 2.2: Configure Usage-Based Metrics
+Define custom metrics for variable pricing:
+# Create API hits metric
+curl -X POST "http://localhost:3000/admin/api/services/1/metrics.json" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -d '{
+    "metric": {
+      "friendly_name": "API Hits",
+      "system_name": "hits",
+      "unit": "hit",
+      "description": "Number of API calls made"
+    }
+  }'
+
+# Create data transfer metric
+curl -X POST "http://localhost:3000/admin/api/services/1/metrics.json" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -d '{
+    "metric": {
+      "friendly_name": "Data Transfer",
+      "system_name": "data_transfer",
+      "unit": "MB",
+      "description": "Amount of data transferred in megabytes"
+    }
+  }'
+Subtask 2.3: Implement Variable Pricing Rules
+Create the variable pricing plan:
+# Apply variable pricing configuration
+curl -X POST "http://localhost:3000/admin/api/application_plans.json" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -d @/opt/3scale/variable_pricing_plan.json
+Configure pricing rules for each metric:
+# Set pricing rule for API hits
+curl -X POST "http://localhost:3000/admin/api/application_plans/pay_per_use_plan/pricing_rules.json" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -d '{
+    "pricing_rule": {
+      "metric_id": 1,
+      "cost_per_unit": "0.01",
+      "min": 1,
+      "max": 999999
+    }
+  }'
+
+# Set pricing rule for data transfer
+curl -X POST "http://localhost:3000/admin/api/application_plans/pay_per_use_plan/pricing_rules.json" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -d '{
+    "pricing_rule": {
+      "metric_id": 2,
+      "cost_per_unit": "0.05",
+      "min": 1,
+      "max": 999999
+    }
+  }'
+Subtask 2.4: Test Variable Pricing Calculations
+Create a test application for variable pricing:
+# Create variable pricing test application
+curl -X POST "http://localhost:3000/admin/api/accounts/2/applications.json" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -d '{
+    "application": {
+      "name": "Variable Plan Test App",
+      "description": "Testing variable pricing model",
+      "plan_id": "pay_per_use_plan"
+    }
+  }'
+Simulate API usage and verify billing:
+# Simulate 1000 API calls
+for i in {1..1000}; do
+  curl -X GET "http://localhost:8080/api/test" \
+    -H "Authorization: Bearer TEST_API_KEY" > /dev/null 2>&1
+done
+
+# Check usage statistics
+curl -X GET "http://localhost:3000/admin/api/applications/1/usage.json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" | jq '.'
+Task 3: Implement Tiered Pricing Based on Thresholds
+Tiered pricing offers different rates based on usage volumes, encouraging higher consumption with better unit prices.
+
+Subtask 3.1: Design Tiered Pricing Structure
+Create a comprehensive tiered pricing plan:
+# Create tiered pricing plan configuration
+cat > /opt/3scale/tiered_pricing_plan.json << 'EOF'
+{
+  "application_plan": {
+    "name": "Professional Tiered Plan",
+    "system_name": "professional_tiered_plan",
+    "state": "published",
+    "approval_required": true,
+    "trial_period_days": 14,
+    "setup_fee": "25.00",
+    "cost_per_month": "10.00",
+    "cancellation_period": 30,
+    "pricing_rules": [
+      {
+        "metric_system_name": "hits",
+        "cost_per_unit": "0.05",
+        "min": 1,
+        "max": 1000
+      },
+      {
+        "metric_system_name": "hits",
+        "cost_per_unit": "0.03",
+        "min": 1001,
+        "max": 10000
+      },
+      {
+        "metric_system_name": "hits",
+        "cost_per_unit": "0.01",
+        "min": 10001,
+        "max": 999999
+      }
+    ]
+  }
+}
+EOF
+Subtask 3.2: Configure Multiple Pricing Tiers
+Create the tiered pricing plan:
+# Apply tiered pricing configuration
+curl -X POST "http://localhost:3000/admin/api/application_plans.json" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -d @/opt/3scale/tiered_pricing_plan.json
+Set up individual pricing tiers:
+# Tier 1: 1-1000 calls at $0.05 per call
+curl -X POST "http://localhost:3000/admin/api/application_plans/professional_tiered_plan/pricing_rules.json" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -d '{
+    "pricing_rule": {
+      "metric_id": 1,
+      "cost_per_unit": "0.05",
+      "min": 1,
+      "max": 1000
+    }
+  }'
+
+# Tier 2: 1001-10000 calls at $0.03 per call
+curl -X POST "http://localhost:3000/admin/api/application_plans/professional_tiered_plan/pricing_rules.json" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -d '{
+    "pricing_rule": {
+      "metric_id": 1,
+      "cost_per_unit": "0.03",
+      "min": 1001,
+      "max": 10000
+    }
+  }'
+
+# Tier 3: 10001+ calls at $0.01 per call
+curl -X POST "http://localhost:3000/admin/api/application_plans/professional_tiered_plan/pricing_rules.json" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -d '{
+    "pricing_rule": {
+      "metric_id": 1,
+      "cost_per_unit": "0.01",
+      "min": 10001,
+      "max": 999999
+    }
+  }'
+Subtask 3.3: Create Advanced Tiered Rules
+Add premium features to higher tiers:
+# Create premium feature limits
+cat > /opt/3scale/premium_limits.json << 'EOF'
+{
+  "application_plan_limits": [
+    {
+      "metric_system_name": "concurrent_requests",
+      "period": "minute",
+      "value": 100
+    },
+    {
+      "metric_system_name": "data_transfer",
+      "period": "month",
+      "value": 10000
+    },
+    {
+      "metric_system_name": "api_endpoints",
+      "period": "eternity",
+      "value": 50
+    }
+  ]
+}
+EOF
+Apply premium limits to the tiered plan:
+# Set concurrent request limits
+curl -X POST "http://localhost:3000/admin/api/application_plans/professional_tiered_plan/limits.json" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -d '{
+    "usage_limit": {
+      "metric_id": 3,
+      "period": "minute",
+      "value": 100
+    }
+  }'
+
+# Set monthly data transfer limits
+curl -X POST "http://localhost:3000/admin/api/application_plans/professional_tiered_plan/limits.json" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -d '{
+    "usage_limit": {
+      "metric_id": 2,
+      "period": "month",
+      "value": 10000
+    }
+  }'
+Subtask 3.4: Test Tiered Pricing Calculations
+Create test scenarios for different usage levels:
+# Create tiered pricing test application
+curl -X POST "http://localhost:3000/admin/api/accounts/3/applications.json" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -d '{
+    "application": {
+      "name": "Tiered Plan Test App",
+      "description": "Testing tiered pricing model",
+      "plan_id": "professional_tiered_plan"
+    }
+  }'
+Create a pricing calculation script:
+# Create pricing calculator script
+cat > /opt/3scale/calculate_tiered_pricing.sh << 'EOF'
+#!/bin/bash
+
+# Function to calculate tiered pricing
+calculate_tiered_cost() {
+    local usage=$1
+    local total_cost=0
+    
+    # Base monthly fee
+    total_cost=10
+    
+    if [ $usage -le 1000 ]; then
+        # Tier 1: $0.05 per call
+        tier_cost=$(echo "$usage * 0.05" | bc -l)
+        total_cost=$(echo "$total_cost + $tier_cost" | bc -l)
+    elif [ $usage -le 10000 ]; then
+        # Tier 1: First 1000 calls
+        tier1_cost=$(echo "1000 * 0.05" | bc -l)
+        # Tier 2: Remaining calls
+        remaining=$(echo "$usage - 1000" | bc -l)
+        tier2_cost=$(echo "$remaining * 0.03" | bc -l)
+        total_cost=$(echo "$total_cost + $tier1_cost + $tier2_cost" | bc -l)
+    else
+        # Tier 1: First 1000 calls
+        tier1_cost=$(echo "1000 * 0.05" | bc -l)
+        # Tier 2: Next 9000 calls
+        tier2_cost=$(echo "9000 * 0.03" | bc -l)
+        # Tier 3: Remaining calls
+        remaining=$(echo "$usage - 10000" | bc -l)
+        tier3_cost=$(echo "$remaining * 0.01" | bc -l)
+        total_cost=$(echo "$total_cost + $tier1_cost + $tier2_cost + $tier3_cost" | bc -l)
+    fi
+    
+    echo "Usage: $usage calls"
+    echo "Total Cost: \$$total_cost"
+}
+
+# Test different usage scenarios
+echo "=== Tiered Pricing Calculator ==="
+calculate_tiered_cost 500
+echo "---"
+calculate_tiered_cost 5000
+echo "---"
+calculate_tiered_cost 15000
+EOF
+
+chmod +x /opt/3scale/calculate_tiered_pricing.sh
+Run the pricing calculator:
+# Execute pricing calculations
+/opt/3scale/calculate_tiered_pricing.sh
+Verification and Testing
+Comprehensive Pricing Model Comparison
+Create a comparison script to analyze all pricing models:
+# Create pricing comparison script
+cat > /opt/3scale/pricing_comparison.sh << 'EOF'
+#!/bin/bash
+
+echo "=== API Pricing Models Comparison ==="
+echo "Usage Level: 5000 API calls per month"
+echo ""
+
+# Fixed Pricing
+echo "Fixed Pricing Plan:"
+echo "Monthly Fee: \$29.99"
+echo "Per-call Cost: \$0.00"
+echo "Total Cost: \$29.99"
+echo ""
+
+# Variable Pricing
+echo "Variable Pricing Plan:"
+echo "Monthly Fee: \$0.00"
+echo "Per-call Cost: \$0.01"
+variable_cost=$(echo "5000 * 0.01" | bc -l)
+echo "Total Cost: \$$variable_cost"
+echo ""
+
+# Tiered Pricing
+echo "Tiered Pricing Plan:"
+echo "Monthly Fee: \$10.00"
+tier1=$(echo "1000 * 0.05" | bc -l)
+tier2=$(echo "4000 * 0.03" | bc -l)
+tiered_total=$(echo "10 + $tier1 + $tier2" | bc -l)
+echo "Tier 1 (1-1000): \$$tier1"
+echo "Tier 2 (1001-5000): \$$tier2"
+echo "Total Cost: \$$tiered_total"
+EOF
+
+chmod +x /opt/3scale/pricing_comparison.sh
+/opt/3scale/pricing_comparison.sh
+Validate Pricing Rules
+Test all pricing models with API calls:
+# Validate pricing rules are working
+curl -X GET "http://localhost:3000/admin/api/application_plans.json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" | \
+  jq '.application_plans[] | {name: .name, cost_per_month: .cost_per_month}'
+Check pricing rule configurations:
+# Verify pricing rules for each plan
+for plan in basic_fixed_plan pay_per_use_plan professional_tiered_plan; do
+  echo "=== $plan ==="
+  curl -X GET "http://localhost:3000/admin/api/application_plans/$plan/pricing_rules.json" \
+    -H "Authorization: Bearer YOUR_ACCESS_TOKEN" | \
+    jq '.pricing_rules[] | {cost_per_unit: .cost_per_unit, min: .min, max: .max}'
+  echo ""
+done
+Troubleshooting Common Issues
+Issue 1: Pricing Rules Not Applied
+Problem: Pricing calculations showing incorrect amounts
+
+Solution:
+
+# Check if pricing rules are properly configured
+curl -X GET "http://localhost:3000/admin/api/application_plans/PLAN_ID/pricing_rules.json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+
+# Verify metric IDs are correct
+curl -X GET "http://localhost:3000/admin/api/services/1/metrics.json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+Issue 2: Application Plan Not Visible
+Problem: Created plans not showing in the admin console
+
+Solution:
+
+# Ensure plan state is published
+curl -X PUT "http://localhost:3000/admin/api/application_plans/PLAN_ID.json" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
+  -d '{"application_plan": {"state": "published"}}'
+Issue 3: Billing Calculations Incorrect
+Problem: Usage metrics not reflecting in billing
+
+Solution:
+
+# Force billing calculation update
+curl -X POST "http://localhost:3000/admin/api/accounts/ACCOUNT_ID/billing_jobs.json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+
+# Check application usage statistics
+curl -X GET "http://localhost:3000/admin/api/applications/APP_ID/usage.json" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+Conclusion
+In this lab, you have successfully configured three different pricing models for API plans:
+
+Key Accomplishments:
+
+Fixed Pricing: Implemented a subscription-based model with unlimited usage for predictable revenue streams
+Variable Pricing: Created a pay-as-you-go model that scales costs with actual API consumption
+Tiered Pricing: Established volume-based pricing that incentivizes higher usage with better unit rates
+Why This Matters:
+
+Revenue Optimization: Different pricing models cater to various customer segments and usage patterns
+Market Flexibility: Multiple pricing options allow you to capture value from different types of API consumers
+Scalability: Tiered pricing encourages growth while variable pricing ensures fair usage-based billing
+Competitive Advantage: Well-structured pricing can differentiate your API offerings in the marketplace
+Real-World Applications:
+
+SaaS Platforms: Use fixed pricing for basic tiers and variable for enterprise customers
+Data APIs: Implement tiered pricing to encourage bulk data consumption
+Integration Services: Variable pricing works well for unpredictable usage patterns
+Developer Tools: Fixed pricing provides predictable costs for development teams
+You now have the knowledge to implement sophisticated pricing strategies that can maximize revenue while providing fair value to your API consumers. These pricing models form the foundation of successful API monetization strategies used by leading technology companies worldwide.
