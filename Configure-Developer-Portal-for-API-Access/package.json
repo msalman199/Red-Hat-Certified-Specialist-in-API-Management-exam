@@ -1,0 +1,13 @@
+{
+  "name": "portal-registration-service",
+  "version": "1.0.0",
+  "description": "Self-service API key registration and usage dashboard backend",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "axios": "^1.5.0"
+  }
+}

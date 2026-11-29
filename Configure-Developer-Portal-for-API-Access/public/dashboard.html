@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>API Usage Dashboard</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #f5f7fa;
+            color: #333;
+        }
+
+        .header {
+            background: linear-gradient(135deg, #2c5aa0, #1e3a8a);
+            color: white;
+            padding: 1rem 0;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 0 20px;
+        }
+
+        .header h1 {
+            text-align: center;
+        }
+
+        .main-content {
+            padding: 2rem 0;
+        }
+
+        .user-section {
+            background: white;
+            padding: 2rem;
+            border-radius: 10px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+            margin-bottom: 2rem;
+        }
+
+        .input-group {
+            display: flex;
+            gap: 1rem;
+            margin-bottom: 1rem;
+        }
+
+        input[type="text"] {
+            flex: 1;
+            padding: 0.75rem;
+            border: 1px solid #ddd;
+            border-radius: 5px;
+            font-size: 1rem;
+        }
+
+        button {
+            background-color: #2c5aa0;
+            color: white;
+            padding: 0.75rem 1.5rem;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 1rem;
+        }
+
+        button:hover {
+            background-color: #1e3a8a;
+        }
+
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 2rem;
+            margin-top: 2rem;
+        }
+
+        .stat-card {
+            background: white;
+            padding: 2rem;
+            border-radius: 10px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+
+        .stat-card h3 {
+            color: #2c5aa0;
+            margin-bottom: 1rem;
+            border-bottom: 2px solid #e9ecef;
+            padding-bottom: 0.5rem;
+        }
+
+        .stat-item {
+            display: flex;
+            justify-content: space-between;
+            margin: 0.75rem 0;
+            padding: 0.5rem 0;
+            border-bottom: 1px solid #f8f9fa;
+        }
+
+        .stat-label {
+            font-weight: 500;
+            color: #666;
+        }
+
+        .stat-value {
+            font-weight: bold;
+            color: #2c5aa0;
+        }
+
+        .progress-bar {
+            width: 100%;
+            height: 20px;
+            background-color: #e9ecef;
+            border-radius: 10px;
+            overflow: hidden;
+            margin: 0.5rem 0;
+        }
+
+        .progress-fill {
+            height: 100%;
+            background: linear-gradient(90deg, #28a745, #20c997);
+            transition: width 0.3s ease;
+        }
+
+        .api-keys-section {
+            background: white;
+            padding: 2rem;
+            border-radius: 10px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+            margin-top: 2rem;
+        }
+
+        .key-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 1rem;
+            border: 1px solid #e9ecef;
+            border-radius: 5px;
+            margin: 0.5rem 0;
+            background-color: #f8f9fa;
+        }
+
+        .key-value {
+            font-family: monospace;
+            background-color: white;
+            padding: 0.5rem;
+            border-radius: 3px;
+            border: 1px solid #ddd;
+            flex: 1;
+            margin-right: 1rem;
+            overflow-wrap: anywhere;
+        }
+
+        .btn-danger {
+            background-color: #dc3545;
+        }
+
+        .btn-danger:hover {
+            background-color: #c82333;
+        }
+
+        .btn-success {
+            background-color: #28a745;
+        }
+
+        .btn-success:hover {
+            background-color: #218838;
+        }
+
+        .hidden {
+            display: none;
+        }
+
+        .loading {
+            text-align: center;
+            padding: 2rem;
+            color: #666;
+        }
+
+        .error {
+            background-color: #f8d7da;
+            color: #721c24;
+            padding: 1rem;
+            border-radius: 5px;
+            margin: 1rem 0;
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div class="container">
+            <h1>API Usage Dashboard</h1>
+        </div>
+    </div>
+
+    <div class="container main-content">
+        <div class="user-section">
+            <h2>Enter Your Username</h2>
+            <div class="input-group">
+                <input type="text" id="usernameInput" placeholder="Enter your username" value="developer1">
+                <button onclick="loadUserData()">Load Dashboard</button>
+            </div>
+        </div>
+
+        <div id="dashboardContent" class="hidden">
+            <div class="stats-grid">
+                <div class="stat-card">
+                    <h3>Current Period Usage</h3>
+                    <div class="stat-item">
+                        <span class="stat-label">Requests Made:</span>
+                        <span class="stat-value" id="requestsMade">-</span>
+                    </div>
+                    <div class="stat-item">
+                        <span class="stat-label">Requests Limit:</span>
+                        <span class="stat-value" id="requestsLimit">-</span>
+                    </div>
+                    <div class="progress-bar">
+                        <div class="progress-fill" id="usageProgress" style="width: 0%"></div>
+                    </div>
+                    <div class="stat-item">
+                        <span class="stat-label">Data Transferred:</span>
+                        <span class="stat-value" id="dataTransferred">-</span>
+                    </div>
+                    <div class="stat-item">
+                        <span class="stat-label">Last Request:</span>
+                        <span class="stat-value" id="lastRequest">-</span>
+                    </div>
+                </div>
+
+                <div class="stat-card">
+                    <h3>Monthly Statistics</h3>
+                    <div class="stat-item">
+                        <span class="stat-label">Total Requests:</span>
+                        <span class="stat-value" id="totalRequests">-</span>
+                    </div>
+                    <div class="stat-item">
+                        <span class="stat-label">Avg Response Time:</span>
+                        <span class="stat-value" id="avgResponseTime">-</span>
+                    </div>
+                    <div class="stat-item">
+                        <span class="stat-label">Error Rate:</span>
+                        <span class="stat-value" id="errorRate">-</span>
+                    </div>
+                    <div class="stat-item">
+                        <span class="stat-label">Active API Keys:</span>
+                        <span class="stat-value" id="activeKeys">-</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="api-keys-section">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
+                    <h3>API Key Management</h3>
+                    <button class="btn-success" onclick="generateNewKey()">Generate New Key</button>
+                </div>
+                <div id="apiKeysList">
+                    <div class="loading">Loading API keys...</div>
+                </div>
+            </div>
+        </div>
+
+        <div id="errorMessage" class="error hidden"></div>
+    </div>
+
+    <script>
+        let currentUsername = '';
+
+        function showError(message) {
+            const errorDiv = document.getElementById('errorMessage');
+            errorDiv.textContent = message;
+            errorDiv.classList.remove('hidden');
+        }
+
+        function clearError() {
+            const errorDiv = document.getElementById('errorMessage');
+            errorDiv.textContent = '';
+            errorDiv.classList.add('hidden');
+        }
+
+        async function loadUserData() {
+            const username = document.getElementById('usernameInput').value.trim();
+            clearError();
+
+            if (!username) {
+                showError('Please enter a username before loading the dashboard.');
+                document.getElementById('dashboardContent').classList.add('hidden');
+                return;
+            }
+
+            currentUsername = username;
+
+            try {
+                const usageResponse = await fetch(`/api/usage/${encodeURIComponent(username)}`);
+
+                if (!usageResponse.ok) {
+                    const errBody = await usageResponse.json().catch(() => ({}));
+                    throw new Error(errBody.error || `No data found for user "${username}". Have you registered?`);
+                }
+
+                const usage = await usageResponse.json();
+                renderUsageStats(usage);
+
+                document.getElementById('dashboardContent').classList.remove('hidden');
+
+                await loadApiKeys(username);
+
+            } catch (error) {
+                document.getElementById('dashboardContent').classList.add('hidden');
+                showError(error.message);
+            }
+        }
+
+        function renderUsageStats(usage) {
+            document.getElementById('requestsMade').textContent = usage.current_period.requests_made;
+            document.getElementById('requestsLimit').textContent = usage.current_period.requests_limit;
+            document.getElementById('usageProgress').style.width = `${usage.current_period.percent_used}%`;
+            document.getElementById('dataTransferred').textContent = `${usage.current_period.data_transferred_mb} MB`;
+            document.getElementById('lastRequest').textContent = new Date(usage.current_period.last_request).toLocaleString();
+
+            document.getElementById('totalRequests').textContent = usage.monthly_stats.total_requests;
+            document.getElementById('avgResponseTime').textContent = `${usage.monthly_stats.avg_response_time_ms} ms`;
+            document.getElementById('errorRate').textContent = `${usage.monthly_stats.error_rate_percent}%`;
+            document.getElementById('activeKeys').textContent = usage.active_keys;
+        }
+
+        async function loadApiKeys(username) {
+            const keysListDiv = document.getElementById('apiKeysList');
+            keysListDiv.innerHTML = '<div class="loading">Loading API keys...</div>';
+
+            try {
+                const response = await fetch(`/api/keys/${encodeURIComponent(username)}`);
+
+                if (!response.ok) {
+                    throw new Error('Failed to load API keys for this user.');
+                }
+
+                const data = await response.json();
+                renderApiKeys(data.keys);
+
+            } catch (error) {
+                keysListDiv.innerHTML = `<div class="error">${error.message}</div>`;
+            }
+        }
+
+        function renderApiKeys(keys) {
+            const keysListDiv = document.getElementById('apiKeysList');
+
+            if (!keys || keys.length === 0) {
+                keysListDiv.innerHTML = '<p>No API keys found for this user.</p>';
+                return;
+            }
+
+            keysListDiv.innerHTML = '';
+
+            keys.forEach((keyObj) => {
+                const keyItem = document.createElement('div');
+                keyItem.className = 'key-item';
+                keyItem.innerHTML = `
+                    <span class="key-value">${keyObj.key}</span>
+                    <button class="btn-danger" onclick="revokeKey('${keyObj.id}')">Revoke</button>
+                `;
+                keysListDiv.appendChild(keyItem);
+            });
+        }
+
+        async function generateNewKey() {
+            if (!currentUsername) {
+                showError('Load a dashboard for a user before generating a key.');
+                return;
+            }
+
+            try {
+                const response = await fetch(`/api/keys/${encodeURIComponent(currentUsername)}`, {
+                    method: 'POST'
+                });
+
+                if (!response.ok) {
+                    throw new Error('Failed to generate a new API key.');
+                }
+
+                await loadApiKeys(currentUsername);
+                clearError();
+
+            } catch (error) {
+                showError(error.message);
+            }
+        }
+
+        async function revokeKey(keyId) {
+            if (!currentUsername) {
+                return;
+            }
+
+            try {
+                const response = await fetch(`/api/keys/${encodeURIComponent(currentUsername)}/${keyId}`, {
+                    method: 'DELETE'
+                });
+
+                if (!response.ok) {
+                    throw new Error('Failed to revoke the API key.');
+                }
+
+                await loadApiKeys(currentUsername);
+                clearError();
+
+            } catch (error) {
+                showError(error.message);
+            }
+        }
+    </script>
+</body>
+</html>
