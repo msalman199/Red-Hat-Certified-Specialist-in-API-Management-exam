@@ -1,0 +1,560 @@
+Lab 10: Implement API Analytics for Usage Metrics
+Objectives
+By the end of this lab, students will be able to:
+
+Set up a working API analytics stack using Prometheus, Grafana, and NGINX
+Configure automated alerting rules for rate limit violations and error rate thresholds
+Create professional Grafana dashboards to visualize API request volume, status codes, and performance
+Configure monitoring for call counts, data volume, response times, and error rates
+Validate an end-to-end monitoring pipeline in an isolated, self-owned lab environment
+Prerequisites
+Before starting this lab, students should have:
+
+Basic understanding of REST APIs and HTTP status codes
+Familiarity with Linux command line operations
+Basic knowledge of Docker and Docker Compose
+Understanding of monitoring and observability concepts (metrics, scraping, dashboards)
+Basic experience reading YAML and JSON configuration files
+Required tools (install if not already present on your practice machine):
+
+docker --version
+docker compose version
+If Docker or the Compose plugin is missing, install them using your distribution's official Docker installation instructions before proceeding. This lab assumes a Linux host (e.g., Ubuntu 22.04) with Docker Engine and the Docker Compose plugin already available, such as an Al Nafi Cloud Machine or any self-owned isolated VM.
+
+Lab Environment Setup
+This lab is performed entirely inside containers on your own isolated practice machine. No external targets are scanned or attacked; the "API" being monitored is a local NGINX instance proxying to a public test API (httpbin.org) purely to generate realistic traffic for observability practice.
+
+Create the project directory structure:
+
+mkdir -p ~/api-analytics-lab
+cd ~/api-analytics-lab
+mkdir -p prometheus grafana/provisioning/datasources grafana/provisioning/dashboards api-gateway dashboards
+Task 1: Set Up the API Analytics Infrastructure
+Subtask 1.1: Define the Monitoring Stack
+Create the Docker Compose file that defines Prometheus, Grafana, the NGINX API gateway, and the NGINX Prometheus exporter:
+
+cat > docker-compose.yml << 'EOF'
+services:
+  prometheus:
+    image: prom/prometheus:v2.45.0
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - ./prometheus/rules.yml:/etc/prometheus/rules.yml
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=48h'
+      - '--web.enable-lifecycle'
+    networks:
+      - monitoring
+
+  grafana:
+    image: grafana/grafana:10.0.0
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin123
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning
+      - ./dashboards:/var/lib/grafana/dashboards
+    networks:
+      - monitoring
+
+  api-gateway:
+    image: nginx:1.24-alpine
+    container_name: api-gateway
+    ports:
+      - "8080:80"
+      - "8081:8081"
+    volumes:
+      - ./api-gateway/nginx.conf:/etc/nginx/nginx.conf:ro
+    networks:
+      - monitoring
+
+  nginx-exporter:
+    image: nginx/nginx-prometheus-exporter:0.11.0
+    container_name: nginx-exporter
+    ports:
+      - "9113:9113"
+    command:
+      - '-nginx.scrape-uri=http://api-gateway:8081/stub_status'
+    networks:
+      - monitoring
+    depends_on:
+      - api-gateway
+
+volumes:
+  prometheus_data:
+  grafana_data:
+
+networks:
+  monitoring:
+    driver: bridge
+EOF
+Subtask 1.2: Configure the NGINX API Gateway
+Create the NGINX configuration. This sets up a proxied API path with rate limiting, plus a /stub_status endpoint that the nginx-prometheus-exporter scrapes to produce metrics:
+
+cat > api-gateway/nginx.conf << 'EOF'
+events {
+    worker_connections 1024;
+}
+
+http {
+    include       /etc/nginx/mime.types;
+    default_type  application/octet-stream;
+
+    log_format analytics '$remote_addr - $remote_user [$time_local] '
+                        '"$request" $status $body_bytes_sent '
+                        '"$http_referer" "$http_user_agent" '
+                        '$request_time';
+
+    access_log /var/log/nginx/access.log analytics;
+    error_log /var/log/nginx/error.log;
+
+    limit_req_zone $binary_remote_addr zone=api_limit:10m rate=10r/s;
+
+    upstream api_backend {
+        server httpbin.org:80;
+    }
+
+    server {
+        listen 80;
+        server_name localhost;
+
+        limit_req zone=api_limit burst=20 nodelay;
+        limit_req_status 429;
+
+        location /api/v1/ {
+            proxy_pass http://api_backend/;
+            proxy_set_header Host httpbin.org;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        }
+
+        location /health {
+            access_log off;
+            return 200 "healthy\n";
+            add_header Content-Type text/plain;
+        }
+    }
+
+    server {
+        listen 8081;
+        server_name localhost;
+
+        location /stub_status {
+            stub_status;
+            access_log off;
+            allow all;
+        }
+    }
+}
+EOF
+Subtask 1.3: Configure Prometheus and Alerting Rules
+Create the Prometheus configuration that scrapes the nginx-prometheus-exporter:
+
+cat > prometheus/prometheus.yml << 'EOF'
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - "rules.yml"
+
+scrape_configs:
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+
+  - job_name: 'nginx-exporter'
+    static_configs:
+      - targets: ['nginx-exporter:9113']
+    scrape_interval: 5s
+    metrics_path: /metrics
+EOF
+Create alerting rules based on the actual metric names exposed by nginx-prometheus-exporter 0.11.0 (nginx_http_requests_total is a counter of total requests handled, and nginx_connections_accepted/nginx_connections_handled track connections):
+
+cat > prometheus/rules.yml << 'EOF'
+groups:
+  - name: api_alerts
+    rules:
+      - alert: HighRequestRate
+        expr: rate(nginx_http_requests_total[5m]) > 50
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High request rate detected"
+          description: "NGINX is processing {{ $value }} requests per second (5m average)"
+
+      - alert: NginxExporterDown
+        expr: up{job="nginx-exporter"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "NGINX exporter is unreachable"
+          description: "Prometheus cannot scrape nginx-exporter; metrics pipeline is broken"
+
+      - alert: ConnectionsAcceptedDropStalled
+        expr: rate(nginx_connections_accepted[5m]) == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No new connections accepted"
+          description: "nginx-exporter reports zero new accepted connections over 5 minutes"
+EOF
+Start the stack:
+
+docker compose up -d
+docker compose ps
+Deliverable for Task 1: Run docker compose ps and confirm all four containers (prometheus, grafana, api-gateway, nginx-exporter) show state running. Then verify the exporter is producing metrics:
+
+curl -s http://localhost:9113/metrics | grep nginx_http_requests_total
+Expected output: a line similar to nginx_http_requests_total 1 (the counter value will vary).
+
+Task 2: Generate Traffic and Validate Metrics Collection
+Subtask 2.1: Generate API Traffic
+Send a mix of successful and rate-limited requests through the gateway to produce meaningful metrics:
+
+for i in $(seq 1 50); do
+  curl -s -o /dev/null -w "%{http_code}\n" http://localhost:8080/api/v1/get
+done | sort | uniq -c
+Expected output: mostly 200 responses, with some 429 entries appearing once the api_limit rate limiting zone (10 requests/sec, burst 20) is exceeded by the rapid loop.
+
+Subtask 2.2: Confirm Prometheus Is Scraping and Evaluating Rules
+Check that Prometheus considers the nginx-exporter target healthy:
+
+curl -s http://localhost:9090/api/v1/targets | grep -o '"health":"[a-z]*"'
+Expected output: "health":"up" for the nginx-exporter job.
+
+Check that the alerting rules loaded correctly:
+
+curl -s http://localhost:9090/api/v1/rules | python3 -m json.tool | grep '"name"'
+Expected output: entries for HighRequestRate, NginxExporterDown, and ConnectionsAcceptedDropStalled.
+
+Deliverable for Task 2: Open http://localhost:9090/graph in a browser (or via port-forward if remote), enter the query nginx_http_requests_total, click Execute, and confirm a non-zero counter value is returned. This confirms metrics are flowing from NGINX through the exporter into Prometheus.
+
+Task 3: Build Grafana Dashboards for API Analytics
+Subtask 3.1: Provision the Prometheus Data Source
+Create the datasource provisioning file so Grafana automatically connects to Prometheus on startup:
+
+cat > grafana/provisioning/datasources/prometheus.yml << 'EOF'
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: true
+EOF
+Create the dashboard provisioning file so Grafana loads dashboard JSON files from the dashboards directory:
+
+cat > grafana/provisioning/dashboards/dashboard.yml << 'EOF'
+apiVersion: 1
+
+providers:
+  - name: 'default'
+    orgId: 1
+    folder: ''
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 10
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards
+EOF
+Subtask 3.2: Create the API Analytics Dashboard
+Create a complete, valid dashboard JSON file using metric names that actually exist in nginx-prometheus-exporter 0.11.0:
+
+cat > dashboards/api-analytics-dashboard.json << 'EOF'
+{
+  "dashboard": {
+    "id": null,
+    "title": "API Analytics Dashboard",
+    "tags": ["api", "analytics", "monitoring"],
+    "timezone": "browser",
+    "schemaVersion": 39,
+    "version": 1,
+    "panels": [
+      {
+        "id": 1,
+        "title": "Total Requests (Counter)",
+        "type": "stat",
+        "targets": [
+          {
+            "expr": "nginx_http_requests_total",
+            "legendFormat": "Total Requests"
+          }
+        ],
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "thresholds"
+            },
+            "thresholds": {
+              "steps": [
+                {"color": "green", "value": null},
+                {"color": "yellow", "value": 1000},
+                {"color": "red", "value": 5000}
+              ]
+            }
+          }
+        },
+        "gridPos": {"h": 8, "w": 6, "x": 0, "y": 0}
+      },
+      {
+        "id": 2,
+        "title": "Request Rate (req/sec)",
+        "type": "timeseries",
+        "targets": [
+          {
+            "expr": "rate(nginx_http_requests_total[1m])",
+            "legendFormat": "{{instance}}"
+          }
+        ],
+        "gridPos": {"h": 8, "w": 12, "x": 6, "y": 0}
+      },
+      {
+        "id": 3,
+        "title": "Connections Accepted vs Handled",
+        "type": "timeseries",
+        "targets": [
+          {
+            "expr": "rate(nginx_connections_accepted[5m])",
+            "legendFormat": "Accepted"
+          },
+          {
+            "expr": "rate(nginx_connections_handled[5m])",
+            "legendFormat": "Handled"
+          }
+        ],
+        "gridPos": {"h": 8, "w": 6, "x": 18, "y": 0}
+      },
+      {
+        "id": 4,
+        "title": "Active Connections",
+        "type": "timeseries",
+        "targets": [
+          {
+            "expr": "nginx_connections_active",
+            "legendFormat": "Active"
+          },
+          {
+            "expr": "nginx_connections_reading",
+            "legendFormat": "Reading"
+          },
+          {
+            "expr": "nginx_connections_writing",
+            "legendFormat": "Writing"
+          },
+          {
+            "expr": "nginx_connections_waiting",
+            "legendFormat": "Waiting"
+          }
+        ],
+        "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8}
+      },
+      {
+        "id": 5,
+        "title": "Exporter Scrape Health",
+        "type": "stat",
+        "targets": [
+          {
+            "expr": "up{job=\"nginx-exporter\"}",
+            "legendFormat": "Up"
+          }
+        ],
+        "fieldConfig": {
+          "defaults": {
+            "color": {
+              "mode": "thresholds"
+            },
+            "thresholds": {
+              "steps": [
+                {"color": "red", "value": null},
+                {"color": "green", "value": 1}
+              ]
+            }
+          }
+        },
+        "gridPos": {"h": 8, "w": 6, "x": 12, "y": 8}
+      },
+      {
+        "id": 6,
+        "title": "Requests Accepted Rate (5m)",
+        "type": "stat",
+        "targets": [
+          {
+            "expr": "rate(nginx_connections_accepted[5m])",
+            "legendFormat": "Conns/sec"
+          }
+        ],
+        "gridPos": {"h": 8, "w": 6, "x": 18, "y": 8}
+      }
+    ],
+    "time": {
+      "from": "now-1h",
+      "to": "now"
+    },
+    "refresh": "5s"
+  },
+  "overwrite": true
+}
+EOF
+Create a second dashboard focused on a simplified business-facing view of the same underlying metrics:
+
+cat > dashboards/business-metrics-dashboard.json << 'EOF'
+{
+  "dashboard": {
+    "id": null,
+    "title": "API Business Metrics",
+    "tags": ["api", "business", "kpi"],
+    "timezone": "browser",
+    "schemaVersion": 39,
+    "version": 1,
+    "panels": [
+      {
+        "id": 1,
+        "title": "Total Requests Processed",
+        "type": "stat",
+        "targets": [
+          {
+            "expr": "nginx_http_requests_total",
+            "legendFormat": "Total Requests"
+          }
+        ],
+        "gridPos": {"h": 8, "w": 6, "x": 0, "y": 0}
+      },
+      {
+        "id": 2,
+        "title": "API Usage Trend (Hourly Rate)",
+        "type": "timeseries",
+        "targets": [
+          {
+            "expr": "rate(nginx_http_requests_total[1h])",
+            "legendFormat": "Hourly Request Rate"
+          }
+        ],
+        "gridPos": {"h": 8, "w": 18, "x": 6, "y": 0}
+      },
+      {
+        "id": 3,
+        "title": "Estimated Load Cost ($0.001/req)",
+        "type": "stat",
+        "targets": [
+          {
+            "expr": "rate(nginx_http_requests_total[1h]) * 3600 * 0.001",
+            "legendFormat": "Est. Cost/Hour ($)"
+          }
+        ],
+        "fieldConfig": {
+          "defaults": {
+            "unit": "currencyUSD"
+          }
+        },
+        "gridPos": {"h": 8, "w": 6, "x": 0, "y": 8}
+      },
+      {
+        "id": 4,
+        "title": "API Availability (Exporter Up)",
+        "type": "stat",
+        "targets": [
+          {
+            "expr": "avg_over_time(up{job=\"nginx-exporter\"}[1h]) * 100",
+            "legendFormat": "Availability %"
+          }
+        ],
+        "fieldConfig": {
+          "defaults": {
+            "unit": "percent",
+            "color": {
+              "mode": "thresholds"
+            },
+            "thresholds": {
+              "steps": [
+                {"color": "red", "value": null},
+                {"color": "yellow", "value": 95},
+                {"color": "green", "value": 99}
+              ]
+            }
+          }
+        },
+        "gridPos": {"h": 8, "w": 6, "x": 6, "y": 8}
+      },
+      {
+        "id": 5,
+        "title": "Active Connections Snapshot",
+        "type": "stat",
+        "targets": [
+          {
+            "expr": "nginx_connections_active",
+            "legendFormat": "Active Connections"
+          }
+        ],
+        "gridPos": {"h": 8, "w": 6, "x": 12, "y": 8}
+      },
+      {
+        "id": 6,
+        "title": "Connection Handling Ratio",
+        "type": "stat",
+        "targets": [
+          {
+            "expr": "rate(nginx_connections_handled[5m]) / rate(nginx_connections_accepted[5m])",
+            "legendFormat": "Handled/Accepted Ratio"
+          }
+        ],
+        "fieldConfig": {
+          "defaults": {
+            "thresholds": {
+              "steps": [
+                {"color": "red", "value": null},
+                {"color": "green", "value": 0.99}
+              ]
+            }
+          }
+        },
+        "gridPos": {"h": 8, "w": 6, "x": 18, "y": 8}
+      }
+    ],
+    "time": {
+      "from": "now-1h",
+      "to": "now"
+    },
+    "refresh": "5s"
+  },
+  "overwrite": true
+}
+EOF
+Validate both JSON files are well-formed before restarting Grafana:
+
+python3 -m json.tool dashboards/api-analytics-dashboard.json > /dev/null && echo "api-analytics-dashboard.json is valid JSON"
+python3 -m json.tool dashboards/business-metrics-dashboard.json > /dev/null && echo "business-metrics-dashboard.json is valid JSON"
+Expected output: both lines print confirming valid JSON, with no parser errors.
+
+Restart Grafana to pick up the provisioned dashboards:
+
+docker compose restart grafana
+sleep 5
+curl -s -u admin:admin123 http://localhost:3000/api/search?query=API | python3 -m json.tool
+Deliverable for Task 3: The api/search output must list both API Analytics Dashboard and API Business Metrics with a uid field for each. Log into http://localhost:3000 (user admin, password admin123), open each dashboard, and confirm every panel renders data (not "No data") within about one minute of traffic generation from Task 2.
+
+Expected Outcomes
+A running Prometheus, Grafana, and NGINX API gateway stack fully defined by version-controlled configuration files
+Verified metrics flow: NGINX stub_status to nginx-prometheus-exporter to Prometheus to Grafana
+Two working Grafana dashboards displaying real request-rate, connection, and availability metrics with correctly closed, valid JSON
+Troubleshooting
+Symptom: Grafana dashboards show "No data" in every panel. Diagnostic hint: Check that the Prometheus data source test succeeds under Grafana's Connections > Data sources > Prometheus > Save & test, and confirm curl http://localhost:9090/api/v1/query?query=up returns results from the host running Prometheus.
+Symptom: docker compose ps shows nginx-exporter restarting repeatedly. Diagnostic hint: Check docker compose logs nginx-exporter for a connection refused error against api-gateway:8081/stub_status, which usually means the api-gateway container has not finished starting or the nginx.conf syntax is invalid.
+Conclusion
+In this lab, students built a complete API analytics pipeline using NGINX, the nginx-prometheus-exporter, Prometheus, and Grafana, entirely within an isolated Docker Compose environment. Students configured rate limiting and status monitoring on an API gateway, defined Prometheus scrape targets and alerting rules based on real exporter metric names, and generated live traffic to validate that data flowed correctly through the entire stack. The two provisioned Grafana dashboards demonstrated how raw request and connection counters can be transformed into operational and business-facing views, reinforcing the difference between infrastructure-level monitoring and higher-level usage reporting. For production deployment, next steps would include securing Grafana and Prometheus behind authentication and TLS, persisting Alertmanager notifications to a real incident management system, and extending metric collection to capture per-endpoint latency and error breakdowns rather than aggregate NGINX statistics alone.

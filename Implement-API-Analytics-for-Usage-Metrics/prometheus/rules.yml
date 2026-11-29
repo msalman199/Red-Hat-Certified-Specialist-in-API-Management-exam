@@ -1,0 +1,29 @@
+groups:
+  - name: api_alerts
+    rules:
+      - alert: HighRequestRate
+        expr: rate(nginx_http_requests_total[5m]) > 50
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High request rate detected"
+          description: "NGINX is processing {{ $value }} requests per second (5m average)"
+
+      - alert: NginxExporterDown
+        expr: up{job="nginx-exporter"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "NGINX exporter is unreachable"
+          description: "Prometheus cannot scrape nginx-exporter; metrics pipeline is broken"
+
+      - alert: ConnectionsAcceptedDropStalled
+        expr: rate(nginx_connections_accepted[5m]) == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No new connections accepted"
+          description: "nginx-exporter reports zero new accepted connections over 5 minutes"
