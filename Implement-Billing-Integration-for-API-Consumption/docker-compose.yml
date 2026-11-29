@@ -1,0 +1,95 @@
+version: '3.8'
+
+services:
+  kong-database:
+    image: postgres:13
+    environment:
+      POSTGRES_USER: kong
+      POSTGRES_DB: kong
+      POSTGRES_PASSWORD: kongpass
+    volumes:
+      - kong_data:/var/lib/postgresql/data
+    networks:
+      - kong-net
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "kong"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  kong-migration:
+    image: kong:3.4
+    command: kong migrations bootstrap
+    depends_on:
+      kong-database:
+        condition: service_healthy
+    environment:
+      KONG_DATABASE: postgres
+      KONG_PG_HOST: kong-database
+      KONG_PG_USER: kong
+      KONG_PG_PASSWORD: kongpass
+      KONG_PG_DATABASE: kong
+    networks:
+      - kong-net
+
+  kong:
+    image: kong:3.4
+    depends_on:
+      - kong-migration
+    environment:
+      KONG_DATABASE: postgres
+      KONG_PG_HOST: kong-database
+      KONG_PG_USER: kong
+      KONG_PG_PASSWORD: kongpass
+      KONG_PG_DATABASE: kong
+      KONG_PROXY_ACCESS_LOG: /dev/stdout
+      KONG_ADMIN_ACCESS_LOG: /dev/stdout
+      KONG_PROXY_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_LISTEN: 0.0.0.0:8001
+    ports:
+      - "8000:8000"
+      - "8001:8001"
+    networks:
+      - kong-net
+
+  billing-database:
+    image: postgres:13
+    environment:
+      POSTGRES_USER: billing
+      POSTGRES_DB: billing
+      POSTGRES_PASSWORD: billingpass
+    volumes:
+      - billing_data:/var/lib/postgresql/data
+    networks:
+      - kong-net
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "billing"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  billing-service:
+    build: ./billing-service
+    depends_on:
+      billing-database:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://billing:billingpass@billing-database:5432/billing
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY}
+    ports:
+      - "3000:3000"
+    networks:
+      - kong-net
+
+volumes:
+  kong_data:
+  billing_data:
+
+networks:
+  kong-net:
+    driver: bridge

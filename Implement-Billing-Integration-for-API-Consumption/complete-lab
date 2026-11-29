@@ -1,0 +1,708 @@
+Lab 13: Implement Billing Integration for API Consumption
+Objectives
+By the end of this lab, students will be able to:
+
+Configure Kong API Gateway with a PostgreSQL-backed billing database
+Implement a Node.js billing service that tracks API usage and generates invoices
+Integrate Stripe (test mode) for automated subscription and invoice creation
+Set up Kong rate limiting tied to billing plan tiers
+Test and verify the end-to-end billing workflow with manual billing cycle triggers
+Prerequisites
+Before starting this lab, students should have:
+
+Basic understanding of REST APIs and HTTP protocols
+Familiarity with Linux command line operations
+Knowledge of Docker and Docker Compose concepts
+Basic understanding of PostgreSQL and SQL
+Basic knowledge of JSON and Node.js/Express applications
+A free Stripe account for test-mode API keys (no real charges will occur)
+This lab environment requires Docker, Docker Compose, and curl. On the Al Nafi Linux cloud machine these are pre-installed. If you are running this on your own machine, install them first:
+
+# Verify Docker and Docker Compose are available
+docker --version
+docker compose version
+curl --version
+Lab Environment Setup
+Ready-to-Use Cloud Machines: Al Nafi provides pre-configured Linux-based cloud machines with all necessary tools installed. Simply click Start Lab to begin â�� no need to build your own virtual machine.
+
+Your lab environment includes:
+
+Ubuntu 22.04 LTS with Docker and Docker Compose
+Kong API Gateway 3.4 (open-source)
+PostgreSQL 13 database
+Node.js 18 runtime environment (used inside the billing-service container)
+We use Stripe's test mode (with a real free test API key) so that all subscription and invoice objects are created against Stripe's sandbox, with no real money involved. This mirrors how billing integrations are built and tested in production before going live.
+
+Task 1: Set Up Kong, PostgreSQL, and the Billing Service
+Subtask 1.1: Initialize the Lab Environment
+# Create lab working directory
+mkdir -p ~/api-billing-lab
+cd ~/api-billing-lab
+
+# Verify Docker is running
+sudo systemctl status docker --no-pager
+Subtask 1.2: Configure Kong API Gateway with Database
+Create the Docker Compose file that defines Kong, its PostgreSQL database, and the billing service:
+
+cat > docker-compose.yml << 'EOF'
+version: '3.8'
+
+services:
+  kong-database:
+    image: postgres:13
+    environment:
+      POSTGRES_USER: kong
+      POSTGRES_DB: kong
+      POSTGRES_PASSWORD: kongpass
+    volumes:
+      - kong_data:/var/lib/postgresql/data
+    networks:
+      - kong-net
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "kong"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  kong-migration:
+    image: kong:3.4
+    command: kong migrations bootstrap
+    depends_on:
+      kong-database:
+        condition: service_healthy
+    environment:
+      KONG_DATABASE: postgres
+      KONG_PG_HOST: kong-database
+      KONG_PG_USER: kong
+      KONG_PG_PASSWORD: kongpass
+      KONG_PG_DATABASE: kong
+    networks:
+      - kong-net
+
+  kong:
+    image: kong:3.4
+    depends_on:
+      - kong-migration
+    environment:
+      KONG_DATABASE: postgres
+      KONG_PG_HOST: kong-database
+      KONG_PG_USER: kong
+      KONG_PG_PASSWORD: kongpass
+      KONG_PG_DATABASE: kong
+      KONG_PROXY_ACCESS_LOG: /dev/stdout
+      KONG_ADMIN_ACCESS_LOG: /dev/stdout
+      KONG_PROXY_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_LISTEN: 0.0.0.0:8001
+    ports:
+      - "8000:8000"
+      - "8001:8001"
+    networks:
+      - kong-net
+
+  billing-database:
+    image: postgres:13
+    environment:
+      POSTGRES_USER: billing
+      POSTGRES_DB: billing
+      POSTGRES_PASSWORD: billingpass
+    volumes:
+      - billing_data:/var/lib/postgresql/data
+    networks:
+      - kong-net
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "billing"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  billing-service:
+    build: ./billing-service
+    depends_on:
+      billing-database:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://billing:billingpass@billing-database:5432/billing
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY}
+    ports:
+      - "3000:3000"
+    networks:
+      - kong-net
+
+volumes:
+  kong_data:
+  billing_data:
+
+networks:
+  kong-net:
+    driver: bridge
+EOF
+Note that the billing service uses its own dedicated PostgreSQL database (billing-database) rather than Kong's internal database. Kong's database stores Kong's own configuration (services, routes, consumers, plugins); mixing application tables into it is not recommended in real deployments, so this lab keeps them separate, as you should in production.
+
+Subtask 1.3: Create the Billing Service Application Files
+mkdir -p ~/api-billing-lab/billing-service
+cd ~/api-billing-lab/billing-service
+
+cat > package.json << 'EOF'
+{
+  "name": "api-billing-service",
+  "version": "1.0.0",
+  "description": "API Billing Integration Service",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "pg": "^8.11.3",
+    "stripe": "^14.9.0",
+    "node-cron": "^3.0.2"
+  }
+}
+EOF
+
+cat > Dockerfile << 'EOF'
+FROM node:18-alpine
+
+WORKDIR /app
+
+COPY package*.json ./
+RUN npm install
+
+COPY . .
+
+EXPOSE 3000
+
+CMD ["npm", "start"]
+EOF
+Subtask 1.4: Implement the Full Billing Service Logic
+Create the complete server.js in a single file. This includes table setup, plan seeding, usage tracking, subscription creation (local + Stripe), manual billing cycle processing, and invoice retrieval:
+
+cat > server.js << 'EOF'
+const express = require('express');
+const { Pool } = require('pg');
+const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
+const cron = require('node-cron');
+
+const app = express();
+
+// Stripe webhooks require the raw body for signature verification,
+// so we register that route before the JSON body parser.
+app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), handleStripeWebhook);
+app.use(express.json());
+
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL
+});
+
+async function initializeTables() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS api_usage (
+      id SERIAL PRIMARY KEY,
+      consumer_id VARCHAR(255) NOT NULL,
+      service_name VARCHAR(255) NOT NULL,
+      endpoint VARCHAR(255) NOT NULL,
+      request_count INTEGER DEFAULT 0,
+      timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS billing_plans (
+      id SERIAL PRIMARY KEY,
+      plan_name VARCHAR(255) UNIQUE NOT NULL,
+      requests_per_month INTEGER NOT NULL,
+      overage_rate DECIMAL(10,4) DEFAULT 0.002,
+      monthly_fee DECIMAL(10,2) DEFAULT 0.00
+    )
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS customer_subscriptions (
+      id SERIAL PRIMARY KEY,
+      consumer_id VARCHAR(255) UNIQUE NOT NULL,
+      plan_id INTEGER REFERENCES billing_plans(id),
+      stripe_customer_id VARCHAR(255),
+      current_usage INTEGER DEFAULT 0,
+      billing_cycle VARCHAR(50) DEFAULT 'monthly',
+      next_billing_date TIMESTAMP,
+      status VARCHAR(50) DEFAULT 'active',
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS billing_invoices (
+      id SERIAL PRIMARY KEY,
+      consumer_id VARCHAR(255) NOT NULL,
+      invoice_period_start TIMESTAMP NOT NULL,
+      invoice_period_end TIMESTAMP NOT NULL,
+      total_requests INTEGER DEFAULT 0,
+      base_amount DECIMAL(10,2) DEFAULT 0.00,
+      overage_amount DECIMAL(10,2) DEFAULT 0.00,
+      total_amount DECIMAL(10,2) DEFAULT 0.00,
+      status VARCHAR(50) DEFAULT 'pending',
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+
+  console.log('Billing tables initialized successfully');
+}
+
+async function seedBillingPlans() {
+  const plans = [
+    { plan_name: 'Basic', requests_per_month: 1000, overage_rate: 0.0020, monthly_fee: 9.99 },
+    { plan_name: 'Professional', requests_per_month: 10000, overage_rate: 0.0015, monthly_fee: 49.99 },
+    { plan_name: 'Enterprise', requests_per_month: 100000, overage_rate: 0.0010, monthly_fee: 199.99 }
+  ];
+
+  for (const plan of plans) {
+    await pool.query(`
+      INSERT INTO billing_plans (plan_name, requests_per_month, overage_rate, monthly_fee)
+      VALUES ($1, $2, $3, $4)
+      ON CONFLICT (plan_name) DO NOTHING
+    `, [plan.plan_name, plan.requests_per_month, plan.overage_rate, plan.monthly_fee]);
+  }
+
+  console.log('Billing plans seeded successfully');
+}
+
+// Record one API usage event for a consumer
+app.post('/api/usage/track', async (req, res) => {
+  try {
+    const { consumer_id, service_name, endpoint } = req.body;
+
+    await pool.query(`
+      INSERT INTO api_usage (consumer_id, service_name, endpoint, request_count)
+      VALUES ($1, $2, $3, 1)
+    `, [consumer_id, service_name, endpoint]);
+
+    await pool.query(`
+      UPDATE customer_subscriptions
+      SET current_usage = current_usage + 1
+      WHERE consumer_id = $1
+    `, [consumer_id]);
+
+    res.json({ success: true, message: 'Usage tracked successfully' });
+  } catch (error) {
+    console.error('Error tracking usage:', error);
+    res.status(500).json({ error: 'Failed to track usage' });
+  }
+});
+
+// Create a local subscription record plus a real Stripe customer and subscription
+app.post('/api/subscriptions', async (req, res) => {
+  try {
+    const { consumer_id, email, plan_name, billing_cycle = 'monthly' } = req.body;
+
+    const planResult = await pool.query('SELECT * FROM billing_plans WHERE plan_name = $1', [plan_name]);
+    if (planResult.rows.length === 0) {
+      return res.status(404).json({ error: 'Billing plan not found' });
+    }
+    const plan = planResult.rows[0];
+
+    // Create the Stripe customer
+    const customer = await stripe.customers.create({
+      email,
+      metadata: { consumer_id, plan_name }
+    });
+
+    // Create a Stripe product and recurring price for this plan
+    const product = await stripe.products.create({
+      name: `API Access - ${plan.plan_name}`,
+      metadata: { plan_name: plan.plan_name }
+    });
+
+    const intervalCount = billing_cycle === 'quarterly' ? 3 : 1;
+    const unitAmount = billing_cycle === 'quarterly'
+      ? Math.round(plan.monthly_fee * 3 * 100)
+      : Math.round(plan.monthly_fee * 100);
+
+    const price = await stripe.prices.create({
+      product: product.id,
+      unit_amount: unitAmount,
+      currency: 'usd',
+      recurring: {
+        interval: 'month',
+        interval_count: intervalCount
+      }
+    });
+
+    // Create the Stripe subscription (test mode, requires a payment method in a real
+    // flow; here we set payment_behavior to 'default_incomplete' so it can be created
+    // without a card attached, which is suitable for this training lab)
+    const subscription = await stripe.subscriptions.create({
+      customer: customer.id,
+      items: [{ price: price.id }],
+      payment_behavior: 'default_incomplete',
+      metadata: { consumer_id, plan_name }
+    });
+
+    const nextBillingDate = new Date();
+    if (billing_cycle === 'monthly') {
+      nextBillingDate.setMonth(nextBillingDate.getMonth() + 1);
+    } else {
+      nextBillingDate.setMonth(nextBillingDate.getMonth() + 3);
+    }
+
+    await pool.query(`
+      INSERT INTO customer_subscriptions
+        (consumer_id, plan_id, stripe_customer_id, billing_cycle, next_billing_date)
+      VALUES ($1, $2, $3, $4, $5)
+      ON CONFLICT (consumer_id) DO UPDATE SET
+        plan_id = $2,
+        stripe_customer_id = $3,
+        billing_cycle = $4,
+        next_billing_date = $5
+    `, [consumer_id, plan.id, customer.id, billing_cycle, nextBillingDate]);
+
+    res.json({
+      success: true,
+      subscription: {
+        consumer_id,
+        plan_name,
+        billing_cycle,
+        stripe_customer_id: customer.id,
+        stripe_subscription_id: subscription.id,
+        next_billing_date: nextBillingDate
+      }
+    });
+  } catch (error) {
+    console.error('Error creating subscription:', error.message);
+    res.status(500).json({ error: 'Failed to create subscription', details: error.message });
+  }
+});
+
+// Fetch usage stats for a consumer for the current calendar month
+app.get('/api/usage/:consumer_id', async (req, res) => {
+  try {
+    const { consumer_id } = req.params;
+
+    const usageResult = await pool.query(`
+      SELECT service_name, endpoint, SUM(request_count) AS total_requests
+      FROM api_usage
+      WHERE consumer_id = $1
+        AND DATE_TRUNC('month', timestamp) = DATE_TRUNC('month', CURRENT_DATE)
+      GROUP BY service_name, endpoint
+      ORDER BY total_requests DESC
+    `, [consumer_id]);
+
+    const subscriptionResult = await pool.query(`
+      SELECT cs.*, bp.plan_name, bp.requests_per_month, bp.overage_rate, bp.monthly_fee
+      FROM customer_subscriptions cs
+      JOIN billing_plans bp ON cs.plan_id = bp.id
+      WHERE cs.consumer_id = $1
+    `, [consumer_id]);
+
+    res.json({
+      consumer_id,
+      usage: usageResult.rows,
+      subscription: subscriptionResult.rows[0] || null
+    });
+  } catch (error) {
+    console.error('Error fetching usage:', error);
+    res.status(500).json({ error: 'Failed to fetch usage data' });
+  }
+});
+
+// Compute and store an invoice for one consumer's current billing period
+async function generateInvoice(subscription) {
+  const { consumer_id, requests_per_month, overage_rate, monthly_fee, billing_cycle } = subscription;
+
+  const periodEnd = new Date();
+  const periodStart = new Date();
+  if (billing_cycle === 'monthly') {
+    periodStart.setMonth(periodStart.getMonth() - 1);
+  } else {
+    periodStart.setMonth(periodStart.getMonth() - 3);
+  }
+
+  const usageResult = await pool.query(`
+    SELECT COALESCE(SUM(request_count), 0) AS total_requests
+    FROM api_usage
+    WHERE consumer_id = $1 AND timestamp >= $2 AND timestamp <= $3
+  `, [consumer_id, periodStart, periodEnd]);
+
+  const totalRequests = parseInt(usageResult.rows[0].total_requests, 10);
+  const allowedRequests = billing_cycle === 'quarterly' ? requests_per_month * 3 : requests_per_month;
+  const baseAmount = billing_cycle === 'quarterly' ? monthly_fee * 3 : monthly_fee;
+
+  let overageAmount = 0;
+  if (totalRequests > allowedRequests) {
+    overageAmount = (totalRequests - allowedRequests) * overage_rate;
+  }
+  const totalAmount = parseFloat((baseAmount + overageAmount).toFixed(2));
+
+  const invoiceResult = await pool.query(`
+    INSERT INTO billing_invoices
+      (consumer_id, invoice_period_start, invoice_period_end, total_requests, base_amount, overage_amount, total_amount, status)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, 'paid')
+    RETURNING id
+  `, [consumer_id, periodStart, periodEnd, totalRequests, baseAmount, overageAmount, totalAmount]);
+
+  const nextBillingDate = new Date();
+  if (billing_cycle === 'monthly') {
+    nextBillingDate.setMonth(nextBillingDate.getMonth() + 1);
+  } else {
+    nextBillingDate.setMonth(nextBillingDate.getMonth() + 3);
+  }
+
+  await pool.query(`
+    UPDATE customer_subscriptions
+    SET next_billing_date = $1, current_usage = 0
+    WHERE consumer_id = $2
+  `, [nextBillingDate, consumer_id]);
+
+  console.log(`Invoice ${invoiceResult.rows[0].id} generated for ${consumer_id}: $${totalAmount}`);
+  return invoiceResult.rows[0].id;
+}
+
+// Process all due subscriptions for a given billing cycle
+async function processBillingCycle(cycle) {
+  console.log(`Processing ${cycle} billing cycle...`);
+
+  const subscriptions = await pool.query(`
+    SELECT cs.*, bp.requests_per_month, bp.overage_rate, bp.monthly_fee
+    FROM customer_subscriptions cs
+    JOIN billing_plans bp ON cs.plan_id = bp.id
+    WHERE cs.billing_cycle = $1 AND cs.status = 'active'
+  `, [cycle]);
+
+  const results = [];
+  for (const subscription of subscriptions.rows) {
+    const invoiceId = await generateInvoice(subscription);
+    results.push({ consumer_id: subscription.consumer_id, invoice_id: invoiceId });
+  }
+
+  console.log(`${cycle} billing cycle processing completed: ${results.length} invoice(s)`);
+  return results;
+}
+
+// Scheduled monthly billing run: 1st of each month at 02:00
+cron.schedule('0 2 1 * *', () => {
+  processBillingCycle('monthly');
+});
+
+// Scheduled quarterly billing run: 1st of Jan/Apr/Jul/Oct at 03:00
+cron.schedule('0 3 1 1,4,7,10 *', () => {
+  processBillingCycle('quarterly');
+});
+
+// Manual trigger, used for testing in this lab instead of waiting for the cron schedule
+app.post('/api/billing/process', async (req, res) => {
+  try {
+    const { cycle = 'monthly' } = req.body;
+    const results = await processBillingCycle(cycle);
+    res.json({ success: true, cycle, invoices_created: results.length, results });
+  } catch (error) {
+    console.error('Error processing billing cycle:', error);
+    res.status(500).json({ error: 'Failed to process billing cycle' });
+  }
+});
+
+// Retrieve invoices for a consumer
+app.get('/api/invoices/:consumer_id', async (req, res) => {
+  try {
+    const { consumer_id } = req.params;
+
+    const invoicesResult = await pool.query(`
+      SELECT * FROM billing_invoices
+      WHERE consumer_id = $1
+      ORDER BY created_at DESC
+    `, [consumer_id]);
+
+    res.json({ consumer_id, invoices: invoicesResult.rows });
+  } catch (error) {
+    console.error('Error fetching invoices:', error);
+    res.status(500).json({ error: 'Failed to fetch invoices' });
+  }
+});
+
+// Stripe webhook handler: verifies signature and reacts to key billing events.
+// STRIPE_WEBHOOK_SECRET is provided by `stripe listen` during local testing.
+async function handleStripeWebhook(req, res) {
+  const signature = req.headers['stripe-signature'];
+  let event;
+
+  try {
+    event = stripe.webhooks.constructEvent(
+      req.body,
+      signature,
+      process.env.STRIPE_WEBHOOK_SECRET
+    );
+  } catch (error) {
+    console.error('Webhook signature verification failed:', error.message);
+    return res.status(400).send(`Webhook Error: ${error.message}`);
+  }
+
+  switch (event.type) {
+    case 'invoice.payment_succeeded':
+      console.log(`Stripe reports payment succeeded for invoice ${event.data.object.id}`);
+      break;
+    case 'invoice.payment_failed':
+      console.log(`Stripe reports payment failed for invoice ${event.data.object.id}`);
+      break;
+    case 'customer.subscription.updated':
+      console.log(`Stripe subscription updated: ${event.data.object.id}`);
+      break;
+    case 'customer.subscription.deleted':
+      console.log(`Stripe subscription cancelled: ${event.data.object.id}`);
+      break;
+    default:
+      console.log(`Unhandled Stripe event type: ${event.type}`);
+  }
+
+  res.json({ received: true });
+}
+
+initializeTables()
+  .then(() => seedBillingPlans())
+  .catch((error) => console.error('Startup initialization failed:', error));
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => {
+  console.log(`Billing service running on port ${PORT}`);
+});
+EOF
+Subtask 1.5: Start the Stack and Verify
+Set your Stripe test secret key as an environment variable (get a free one from your Stripe Dashboard under Developers > API keys, test mode):
+
+cd ~/api-billing-lab
+export STRIPE_SECRET_KEY=sk_test_your_test_key_here
+
+docker compose up -d --build
+
+# Wait a few seconds, then verify all containers are healthy
+sleep 15
+docker compose ps
+Deliverable for Task 1: Run docker compose ps and confirm kong, kong-database, billing-database, and billing-service all show state Up (or running). Then confirm the billing service initialized its schema:
+
+docker compose logs billing-service | grep -E "Billing tables initialized|Billing plans seeded|running on port"
+Expected output includes three lines: Billing tables initialized successfully, Billing plans seeded successfully, and Billing service running on port 3000.
+
+Task 2: Configure Kong Rate Limiting by Billing Tier
+Subtask 2.1: Create a Demo Service and Route in Kong
+cd ~/api-billing-lab
+
+curl -s -i -X POST http://localhost:8001/services/ \
+  --data "name=billing-demo-service" \
+  --data "url=http://httpbin.org"
+
+curl -s -i -X POST http://localhost:8001/services/billing-demo-service/routes \
+  --data "paths[]=/api"
+Subtask 2.2: Create Consumers Matching Each Billing Plan
+curl -s -i -X POST http://localhost:8001/consumers/ \
+  --data "username=basic-user" \
+  --data "custom_id=basic-001"
+
+curl -s -i -X POST http://localhost:8001/consumers/ \
+  --data "username=pro-user" \
+  --data "custom_id=pro-001"
+
+curl -s -i -X POST http://localhost:8001/consumers/ \
+  --data "username=enterprise-user" \
+  --data "custom_id=enterprise-001"
+Subtask 2.3: Enable Key Authentication and Assign API Keys
+curl -s -i -X POST http://localhost:8001/services/billing-demo-service/plugins \
+  --data "name=key-auth"
+
+curl -s -i -X POST http://localhost:8001/consumers/basic-user/key-auth \
+  --data "key=basic-api-key-123"
+
+curl -s -i -X POST http://localhost:8001/consumers/pro-user/key-auth \
+  --data "key=pro-api-key-456"
+
+curl -s -i -X POST http://localhost:8001/consumers/enterprise-user/key-auth \
+  --data "key=enterprise-api-key-789"
+Subtask 2.4: Apply Per-Consumer Rate Limiting
+# Basic plan: 1000 requests/month, enforced here as a low per-minute limit for testing
+curl -s -i -X POST http://localhost:8001/consumers/basic-user/plugins \
+  --data "name=rate-limiting" \
+  --data "config.minute=2" \
+  --data "config.policy=local"
+
+# Professional plan: higher limit
+curl -s -i -X POST http://localhost:8001/consumers/pro-user/plugins \
+  --data "name=rate-limiting" \
+  --data "config.minute=20" \
+  --data "config.policy=local"
+
+# Enterprise plan: highest limit
+curl -s -i -X POST http://localhost:8001/consumers/enterprise-user/plugins \
+  --data "name=rate-limiting" \
+  --data "config.minute=200" \
+  --data "config.policy=local"
+Deliverable for Task 2: Send three quick requests as basic-user, whose limit is 2 per minute:
+
+for i in 1 2 3; do
+  curl -s -o /dev/null -w "Request $i: HTTP %{http_code}\n" \
+    http://localhost:8000/api/get -H "apikey: basic-api-key-123"
+done
+Expected result: the first two requests return HTTP 200, and the third returns HTTP 429 (Too Many Requests), confirming Kong is enforcing the Basic plan's rate limit. You can also verify the plugin configuration directly:
+
+curl -s http://localhost:8001/consumers/basic-user/plugins | grep -o '"name":"rate-limiting"'
+Expected output: "name":"rate-limiting" printed once.
+
+Task 3: Exercise the Billing Workflow End to End
+Subtask 3.1: Create a Subscription and Generate Usage
+# Create a subscription for a test consumer on the Professional plan
+curl -s -X POST http://localhost:3000/api/subscriptions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "consumer_id": "pro-001",
+    "email": "pro-001@example.com",
+    "plan_name": "Professional",
+    "billing_cycle": "monthly"
+  }' | head -c 500
+echo
+Expected result: a JSON response with "success": true and a subscription object containing stripe_customer_id and stripe_subscription_id values beginning with cus_ and sub_.
+
+Now generate usage events for that consumer:
+
+for i in $(seq 1 5); do
+  curl -s -X POST http://localhost:3000/api/usage/track \
+    -H "Content-Type: application/json" \
+    -d '{
+      "consumer_id": "pro-001",
+      "service_name": "billing-demo-service",
+      "endpoint": "/api/get"
+    }'
+  echo
+done
+Expected result: five JSON responses, each {"success":true,"message":"Usage tracked successfully"}.
+
+Subtask 3.2: Verify Usage and Trigger a Billing Cycle
+curl -s http://localhost:3000/api/usage/pro-001 | head -c 800
+echo
+Expected result: JSON showing "usage" with a total of 5 requests for billing-demo-service / /api/get, and a "subscription" object showing plan_name: "Professional".
+
+Manually trigger the monthly billing cycle (in production this runs automatically via node-cron on the 1st of each month, but for this lab we trigger it directly to verify the logic):
+
+curl -s -X POST http://localhost:3000/api/billing/process \
+  -H "Content-Type: application/json" \
+  -d '{"cycle": "monthly"}'
+echo
+Expected result: {"success":true,"cycle":"monthly","invoices_created":1,"results":[{"consumer_id":"pro-001","invoice_id":1}]} (the invoice_id may differ if you re-run this step).
+
+Subtask 3.3: Retrieve the Generated Invoice
+curl -s http://localhost:3000/api/invoices/pro-001 | head -c 800
+echo
+Expected result: JSON containing an invoices array with one entry showing total_requests: 5, base_amount: "49.99", overage_amount: "0.00", total_amount: "49.99", and status: "paid" â�� since 5 requests is well under the Professional plan's 10,000/month allowance, there is no overage charge.
+
+Deliverable for Task 3: Screenshot or paste the output of the invoice retrieval command above, showing a total_amount equal to the Professional plan's monthly_fee (49.99) with zero overage, confirming the full track-usage-to-invoice pipeline works correctly.
+
+Expected Outcomes
+A running Kong + PostgreSQL + Node.js billing stack where API consumers are rate-limited according to their billing plan tier
+A billing service that tracks per-request usage, creates real Stripe test-mode customers and subscriptions, and computes accurate invoices including overage charges
+A verified, manually-triggered billing cycle that produces a correct invoice record matching the plan's base fee and metered usage
+Troubleshooting
+Issue: billing-service container repeatedly restarts or logs ECONNREFUSED on startup. Diagnostic hint: check docker compose logs billing-service for the database connection error, and confirm billing-database is fully healthy (docker compose ps) before the service starts â�� Compose's depends_on with condition: service_healthy should handle this, but a slow first boot can still require a retry with docker compose restart billing-service.
+
+Issue: Stripe API calls fail with Invalid API Key provided. Diagnostic hint: confirm STRIPE_SECRET_KEY was exported in your shell before running docker compose up, and that the key starts with sk_test_ (not pk_test_, which is the publishable key and will not work for server-side calls); re-export and run docker compose up -d --build again if it was set incorrectly.
+
+Conclusion
+In this lab, you built a working API billing integration by combining Kong API Gateway, a PostgreSQL-backed Node.js billing service, and Stripe's test-mode API. You configured Kong consumers and per-tier rate limiting to enforce plan boundaries at the gateway level, implemented usage tracking and invoice generation logic in the billing service, and verified the complete pipeline from tracked API calls through to a calculated invoice with correct base fees and overage charges. This mirrors how real SaaS and API-platform businesses meter consumption, enforce fair-use limits, and automate recurring billing without building a payment processor from scratch. To extend this lab further, consider adding Stripe webhook signature verification testing with the Stripe CLI (stripe listen --forward-to), building a Grafana dashboard on top of the api_usage and billing_invoices tables for usage analytics, and implementing alerting (for example, via email or Slack webhook) when a consumer approaches their plan's request limit.
