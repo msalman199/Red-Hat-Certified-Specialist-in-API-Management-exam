@@ -1,0 +1,760 @@
+Lab 9: Manage Application States and Plans
+Objectives
+By the end of this lab, students will be able to:
+
+Implement an application lifecycle with defined states: Registered, Active, Suspended, and Canceled
+Build a REST API that enforces valid state transition rules
+Update application states through HTTP endpoints and record the reason for each change
+Query state change history for audit purposes
+Implement bulk state operations and cancellation cleanup routines
+Prerequisites
+Before starting this lab, students should have:
+
+Basic understanding of Linux command line operations
+Familiarity with REST API concepts and HTTP methods
+Knowledge of JSON data format and structure
+Basic knowledge of SQL and relational databases
+Experience with a text editor such as vim or nano
+Lab Environment Setup: This lab uses a Linux-based practice environment (a cloud lab machine or a local VM you control) with the following pre-installed:
+
+Ubuntu 20.04 LTS (or similar)
+Node.js (v16 or later) and npm
+curl
+If Node.js and npm are not already installed, install them with:
+
+sudo apt update
+sudo apt install -y nodejs npm
+node --version
+npm --version
+Install the SQLite3 command-line tool (optional, for inspecting the database directly):
+
+sudo apt install -y sqlite3
+Task 1: Build the Data Layer and State Model
+Subtask 1.1: Set Up the Project Structure
+mkdir -p ~/application-state-manager
+cd ~/application-state-manager
+
+mkdir -p src/models src/controllers src/routes src/middleware src/utils
+mkdir -p database
+
+npm init -y
+Subtask 1.2: Install Required Dependencies
+npm install express sqlite3 body-parser cors helmet morgan
+npm install --save-dev nodemon
+
+npm list --depth=0
+Deliverable: npm list --depth=0 should show express, sqlite3, body-parser, cors, helmet, and morgan under dependencies, and nodemon under devDependencies.
+
+Subtask 1.3: Create the Database Schema
+cat > database/init.sql << 'EOF'
+CREATE TABLE IF NOT EXISTS applications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name VARCHAR(255) NOT NULL,
+    description TEXT,
+    owner_email VARCHAR(255) NOT NULL,
+    api_key VARCHAR(255) UNIQUE,
+    current_state VARCHAR(50) DEFAULT 'REGISTERED',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS application_states (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    application_id INTEGER,
+    state VARCHAR(50) NOT NULL,
+    previous_state VARCHAR(50),
+    reason TEXT,
+    changed_by VARCHAR(255),
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (application_id) REFERENCES applications(id)
+);
+EOF
+Create the database file and load the schema:
+
+sqlite3 database/applications.db < database/init.sql
+sqlite3 database/applications.db ".tables"
+Deliverable: The .tables command should list application_states and applications.
+
+Subtask 1.4: Create the Database Connection Module
+cat > src/utils/database.js << 'EOF'
+const sqlite3 = require('sqlite3').verbose();
+const path = require('path');
+
+class Database {
+    constructor() {
+        this.db = null;
+    }
+
+    connect() {
+        return new Promise((resolve, reject) => {
+            const dbPath = path.join(__dirname, '../../database/applications.db');
+            this.db = new sqlite3.Database(dbPath, (err) => {
+                if (err) {
+                    console.error('Error connecting to database:', err.message);
+                    reject(err);
+                } else {
+                    console.log('Connected to SQLite database');
+                    resolve();
+                }
+            });
+        });
+    }
+
+    query(sql, params = []) {
+        return new Promise((resolve, reject) => {
+            this.db.all(sql, params, (err, rows) => {
+                if (err) {
+                    reject(err);
+                } else {
+                    resolve(rows);
+                }
+            });
+        });
+    }
+
+    run(sql, params = []) {
+        return new Promise((resolve, reject) => {
+            this.db.run(sql, params, function (err) {
+                if (err) {
+                    reject(err);
+                } else {
+                    resolve({ id: this.lastID, changes: this.changes });
+                }
+            });
+        });
+    }
+
+    close() {
+        if (this.db) {
+            this.db.close();
+        }
+    }
+}
+
+module.exports = new Database();
+EOF
+Subtask 1.5: Create the Application State Model
+cat > src/models/ApplicationState.js << 'EOF'
+const database = require('../utils/database');
+
+const VALID_STATES = {
+    REGISTERED: 'REGISTERED',
+    ACTIVE: 'ACTIVE',
+    SUSPENDED: 'SUSPENDED',
+    CANCELED: 'CANCELED'
+};
+
+const STATE_TRANSITIONS = {
+    REGISTERED: ['ACTIVE', 'CANCELED'],
+    ACTIVE: ['SUSPENDED', 'CANCELED'],
+    SUSPENDED: ['ACTIVE', 'CANCELED'],
+    CANCELED: []
+};
+
+class ApplicationState {
+    static VALID_STATES = VALID_STATES;
+    static STATE_TRANSITIONS = STATE_TRANSITIONS;
+
+    static async getAllApplications() {
+        const query = `SELECT * FROM applications ORDER BY created_at DESC`;
+        return await database.query(query);
+    }
+
+    static async getApplicationById(id) {
+        const query = `SELECT * FROM applications WHERE id = ?`;
+        const results = await database.query(query, [id]);
+        return results.length > 0 ? results[0] : null;
+    }
+
+    static async createApplication(applicationData) {
+        const { name, description, owner_email } = applicationData;
+        const api_key = this.generateApiKey();
+
+        const query = `
+            INSERT INTO applications (name, description, owner_email, api_key, current_state)
+            VALUES (?, ?, ?, ?, ?)
+        `;
+
+        const result = await database.run(query, [
+            name, description, owner_email, api_key, VALID_STATES.REGISTERED
+        ]);
+
+        await this.logStateChange(result.id, VALID_STATES.REGISTERED, null, 'Application created', 'system');
+
+        return await this.getApplicationById(result.id);
+    }
+
+    static async updateApplicationState(id, newState, reason, changedBy) {
+        if (!Object.values(VALID_STATES).includes(newState)) {
+            throw new Error(`Invalid state: ${newState}`);
+        }
+
+        const application = await this.getApplicationById(id);
+        if (!application) {
+            throw new Error('Application not found');
+        }
+
+        const currentState = application.current_state;
+        if (!this.isValidTransition(currentState, newState)) {
+            throw new Error(`Invalid state transition from ${currentState} to ${newState}`);
+        }
+
+        const updateQuery = `
+            UPDATE applications
+            SET current_state = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+        `;
+        await database.run(updateQuery, [newState, id]);
+
+        await this.logStateChange(id, newState, currentState, reason, changedBy);
+
+        return await this.getApplicationById(id);
+    }
+
+    static async getStateHistory(applicationId) {
+        const query = `
+            SELECT * FROM application_states
+            WHERE application_id = ?
+            ORDER BY created_at DESC
+        `;
+        return await database.query(query, [applicationId]);
+    }
+
+    static async logStateChange(applicationId, newState, previousState, reason, changedBy) {
+        const query = `
+            INSERT INTO application_states (application_id, state, previous_state, reason, changed_by)
+            VALUES (?, ?, ?, ?, ?)
+        `;
+        await database.run(query, [applicationId, newState, previousState, reason, changedBy]);
+    }
+
+    static isValidTransition(currentState, newState) {
+        if (currentState === newState) {
+            return false;
+        }
+        const allowedTransitions = STATE_TRANSITIONS[currentState] || [];
+        return allowedTransitions.includes(newState);
+    }
+
+    static generateApiKey() {
+        const timestamp = Date.now().toString();
+        const random = Math.random().toString(36).substring(2);
+        return `api_key_${timestamp}_${random}`;
+    }
+
+    static async getApplicationsByState(state) {
+        if (!Object.values(VALID_STATES).includes(state)) {
+            throw new Error(`Invalid state: ${state}`);
+        }
+
+        const query = `
+            SELECT * FROM applications
+            WHERE current_state = ?
+            ORDER BY updated_at DESC
+        `;
+        return await database.query(query, [state]);
+    }
+}
+
+module.exports = ApplicationState;
+EOF
+Deliverable: All three files (database.js, init.sql, ApplicationState.js) exist without syntax errors. Verify by running node -e "require('./src/models/ApplicationState')" from the project root; it should exit with no output and no errors.
+
+Task 2: Build the API and Update States Based on User Actions
+Subtask 2.1: Create the Application Controller
+cat > src/controllers/ApplicationController.js << 'EOF'
+const ApplicationState = require('../models/ApplicationState');
+
+class ApplicationController {
+    static async getAllApplications(req, res) {
+        try {
+            const applications = await ApplicationState.getAllApplications();
+            res.json({ success: true, data: applications, message: 'Applications retrieved successfully' });
+        } catch (error) {
+            res.status(500).json({ success: false, message: error.message });
+        }
+    }
+
+    static async getApplicationById(req, res) {
+        try {
+            const { id } = req.params;
+            const application = await ApplicationState.getApplicationById(id);
+
+            if (!application) {
+                return res.status(404).json({ success: false, message: 'Application not found' });
+            }
+
+            res.json({ success: true, data: application, message: 'Application retrieved successfully' });
+        } catch (error) {
+            res.status(500).json({ success: false, message: error.message });
+        }
+    }
+
+    static async createApplication(req, res) {
+        try {
+            const { name, description, owner_email } = req.body;
+
+            if (!name || !owner_email) {
+                return res.status(400).json({ success: false, message: 'Name and owner email are required' });
+            }
+
+            const application = await ApplicationState.createApplication({ name, description, owner_email });
+
+            res.status(201).json({ success: true, data: application, message: 'Application created successfully' });
+        } catch (error) {
+            res.status(500).json({ success: false, message: error.message });
+        }
+    }
+
+    static async activateApplication(req, res) {
+        try {
+            const { id } = req.params;
+            const { reason = 'Application activated by user' } = req.body;
+            const changedBy = req.headers['x-user-id'] || 'system';
+
+            const application = await ApplicationState.updateApplicationState(
+                id, ApplicationState.VALID_STATES.ACTIVE, reason, changedBy
+            );
+
+            res.json({ success: true, data: application, message: 'Application activated successfully' });
+        } catch (error) {
+            res.status(400).json({ success: false, message: error.message });
+        }
+    }
+
+    static async suspendApplication(req, res) {
+        try {
+            const { id } = req.params;
+            const { reason = 'Application suspended' } = req.body;
+            const changedBy = req.headers['x-user-id'] || 'system';
+
+            const application = await ApplicationState.updateApplicationState(
+                id, ApplicationState.VALID_STATES.SUSPENDED, reason, changedBy
+            );
+
+            res.json({ success: true, data: application, message: 'Application suspended successfully' });
+        } catch (error) {
+            res.status(400).json({ success: false, message: error.message });
+        }
+    }
+
+    static async cancelApplication(req, res) {
+        try {
+            const { id } = req.params;
+            const { reason = 'Application canceled' } = req.body;
+            const changedBy = req.headers['x-user-id'] || 'system';
+
+            const application = await ApplicationState.updateApplicationState(
+                id, ApplicationState.VALID_STATES.CANCELED, reason, changedBy
+            );
+
+            res.json({ success: true, data: application, message: 'Application canceled successfully' });
+        } catch (error) {
+            res.status(400).json({ success: false, message: error.message });
+        }
+    }
+
+    static async getStateHistory(req, res) {
+        try {
+            const { id } = req.params;
+            const history = await ApplicationState.getStateHistory(id);
+
+            res.json({ success: true, data: history, message: 'State history retrieved successfully' });
+        } catch (error) {
+            res.status(500).json({ success: false, message: error.message });
+        }
+    }
+
+    static async getApplicationsByState(req, res) {
+        try {
+            const { state } = req.params;
+            const applications = await ApplicationState.getApplicationsByState(state.toUpperCase());
+
+            res.json({ success: true, data: applications, message: `Applications with state ${state} retrieved successfully` });
+        } catch (error) {
+            res.status(400).json({ success: false, message: error.message });
+        }
+    }
+}
+
+module.exports = ApplicationController;
+EOF
+Subtask 2.2: Create Routes and the Express Application
+cat > src/routes/applications.js << 'EOF'
+const express = require('express');
+const ApplicationController = require('../controllers/ApplicationController');
+const router = express.Router();
+
+router.get('/', ApplicationController.getAllApplications);
+router.get('/state/:state', ApplicationController.getApplicationsByState);
+router.get('/:id', ApplicationController.getApplicationById);
+router.post('/', ApplicationController.createApplication);
+router.put('/:id/activate', ApplicationController.activateApplication);
+router.put('/:id/suspend', ApplicationController.suspendApplication);
+router.put('/:id/cancel', ApplicationController.cancelApplication);
+router.get('/:id/history', ApplicationController.getStateHistory);
+
+module.exports = router;
+EOF
+cat > src/app.js << 'EOF'
+const express = require('express');
+const bodyParser = require('body-parser');
+const cors = require('cors');
+const helmet = require('helmet');
+const morgan = require('morgan');
+const database = require('./utils/database');
+const applicationRoutes = require('./routes/applications');
+
+const app = express();
+const port = process.env.PORT || 3000;
+
+app.use(helmet());
+app.use(cors());
+app.use(morgan('combined'));
+app.use(bodyParser.json());
+app.use(bodyParser.urlencoded({ extended: true }));
+
+app.get('/health', (req, res) => {
+    res.json({
+        status: 'healthy',
+        timestamp: new Date().toISOString(),
+        uptime: process.uptime()
+    });
+});
+
+app.use('/api/applications', applicationRoutes);
+
+app.get('/', (req, res) => {
+    res.json({
+        message: 'Application State Management API',
+        version: '1.0.0',
+        endpoints: {
+            'GET /api/applications': 'Get all applications',
+            'GET /api/applications/:id': 'Get specific application',
+            'POST /api/applications': 'Create new application',
+            'PUT /api/applications/:id/activate': 'Activate application',
+            'PUT /api/applications/:id/suspend': 'Suspend application',
+            'PUT /api/applications/:id/cancel': 'Cancel application',
+            'GET /api/applications/:id/history': 'Get state history',
+            'GET /api/applications/state/:state': 'Get applications by state'
+        },
+        validStates: ['REGISTERED', 'ACTIVE', 'SUSPENDED', 'CANCELED']
+    });
+});
+
+app.use((req, res) => {
+    res.status(404).json({ success: false, message: 'Endpoint not found' });
+});
+
+app.use((err, req, res, next) => {
+    console.error('Global error handler:', err);
+    res.status(500).json({ success: false, message: 'Internal server error' });
+});
+
+async function start() {
+    try {
+        await database.connect();
+        app.listen(port, () => {
+            console.log(`Application State Management Server running on port ${port}`);
+            console.log(`Health check: http://localhost:${port}/health`);
+        });
+    } catch (error) {
+        console.error('Failed to start server:', error);
+        process.exit(1);
+    }
+}
+
+start();
+
+module.exports = app;
+EOF
+Subtask 2.3: Add npm Scripts
+cat > package.json << 'EOF'
+{
+  "name": "application-state-manager",
+  "version": "1.0.0",
+  "description": "Application State Management System",
+  "main": "src/app.js",
+  "scripts": {
+    "start": "node src/app.js",
+    "dev": "nodemon src/app.js"
+  },
+  "keywords": ["api", "state-management", "application"],
+  "author": "Lab Student",
+  "license": "MIT",
+  "dependencies": {
+    "express": "^4.18.2",
+    "sqlite3": "^5.1.6",
+    "body-parser": "^1.20.2",
+    "cors": "^2.8.5",
+    "helmet": "^7.0.0",
+    "morgan": "^1.10.0"
+  },
+  "devDependencies": {
+    "nodemon": "^3.0.1"
+  }
+}
+EOF
+Subtask 2.4: Start the Server and Exercise State Transitions
+Start the server in one terminal:
+
+npm start
+In a second terminal, run through the lifecycle:
+
+# Health check
+curl -s -X GET http://localhost:3000/health
+
+# Create a new application (starts as REGISTERED)
+curl -s -X POST http://localhost:3000/api/applications \
+  -H "Content-Type: application/json" \
+  -H "x-user-id: developer123" \
+  -d '{
+    "name": "Test Mobile App",
+    "description": "Testing application state management",
+    "owner_email": "test@example.com"
+  }'
+
+# Activate the application (replace 1 with the id returned above)
+curl -s -X PUT http://localhost:3000/api/applications/1/activate \
+  -H "Content-Type: application/json" \
+  -H "x-user-id: admin123" \
+  -d '{"reason": "Application approved for production use"}'
+
+# Attempt an invalid transition: REGISTERED -> SUSPENDED is not allowed once ACTIVE works,
+# but going straight from ACTIVE to ACTIVE (no-op) should fail validation
+curl -s -X PUT http://localhost:3000/api/applications/1/activate \
+  -H "Content-Type: application/json" \
+  -H "x-user-id: admin123" \
+  -d '{"reason": "Trying to reactivate an already active app"}'
+
+# View state history
+curl -s -X GET http://localhost:3000/api/applications/1/history
+Deliverable: The create call returns HTTP 201 with "current_state": "REGISTERED". The activate call returns "current_state": "ACTIVE". The second activate call (a no-op transition) returns success: false with a message containing "Invalid state transition". The history call returns an array with two entries: the initial REGISTERED creation and the ACTIVE transition.
+
+Task 3: Handle Suspension, Cancellation, and Bulk Operations
+Subtask 3.1: Create the Advanced State Manager Utility
+cat > src/utils/stateManager.js << 'EOF'
+const ApplicationState = require('../models/ApplicationState');
+const database = require('./database');
+
+class AdvancedStateManager {
+    static async suspendApplicationWithScheduledReactivation(applicationId, suspensionReason, reactivationDate, changedBy) {
+        const application = await ApplicationState.updateApplicationState(
+            applicationId,
+            ApplicationState.VALID_STATES.SUSPENDED,
+            `${suspensionReason} - Scheduled reactivation: ${reactivationDate}`,
+            changedBy
+        );
+
+        console.log(`Application ${applicationId} suspended until ${reactivationDate}`);
+
+        return {
+            application,
+            scheduledReactivation: reactivationDate,
+            message: 'Application suspended with scheduled reactivation'
+        };
+    }
+
+    static async bulkStateUpdate(applicationIds, newState, reason, changedBy) {
+        const results = [];
+        const errors = [];
+
+        for (const id of applicationIds) {
+            try {
+                const application = await ApplicationState.updateApplicationState(
+                    id, newState, reason, changedBy
+                );
+                results.push({ id, success: true, application });
+            } catch (error) {
+                errors.push({ id, success: false, error: error.message });
+            }
+        }
+
+        return {
+            successful: results,
+            failed: errors,
+            summary: {
+                total: applicationIds.length,
+                successful: results.length,
+                failed: errors.length
+            }
+        };
+    }
+
+    static async getApplicationsRequiringAttention() {
+        const suspendedApps = await ApplicationState.getApplicationsByState('SUSPENDED');
+
+        const longRegisteredQuery = `
+            SELECT a.*,
+                   julianday('now') - julianday(a.created_at) as days_registered
+            FROM applications a
+            WHERE a.current_state = 'REGISTERED'
+            AND julianday('now') - julianday(a.created_at) > 7
+            ORDER BY a.created_at ASC
+        `;
+
+        const longRegistered = await database.query(longRegisteredQuery);
+
+        return {
+            suspended: suspendedApps,
+            longRegistered: longRegistered,
+            summary: {
+                suspendedCount: suspendedApps.length,
+                longRegisteredCount: longRegistered.length
+            }
+        };
+    }
+
+    static async cancelApplicationWithCleanup(applicationId, reason, changedBy) {
+        const application = await ApplicationState.updateApplicationState(
+            applicationId,
+            ApplicationState.VALID_STATES.CANCELED,
+            reason,
+            changedBy
+        );
+
+        const cleanupResult = await this.performCancellationCleanup(applicationId);
+
+        return {
+            application,
+            cleanup: cleanupResult,
+            message: 'Application canceled and cleanup completed'
+        };
+    }
+
+    static async performCancellationCleanup(applicationId) {
+        // In a production system this would revoke API keys, remove associated
+        // resources, send notifications, and archive historical data. For this
+        // lab, we simulate the steps and record that cleanup ran by clearing
+        // the stored api_key so it can no longer be used for authentication.
+        const steps = [];
+
+        await database.run(
+            `UPDATE applications SET api_key = NULL WHERE id = ?`,
+            [applicationId]
+        );
+        steps.push('api_key_revoked');
+
+        console.log(`Performing cancellation cleanup for application ${applicationId}`);
+        console.log(`Cleanup steps completed: ${steps.join(', ')}`);
+
+        return {
+            applicationId,
+            stepsCompleted: steps,
+            completedAt: new Date().toISOString()
+        };
+    }
+}
+
+module.exports = AdvancedStateManager;
+EOF
+Subtask 3.2: Add a Route to Exercise the Advanced State Manager
+cat >> src/routes/applications.js << 'EOF'
+EOF
+Instead of appending blindly, replace the routes file with the full version that includes the new endpoints:
+
+cat > src/routes/applications.js << 'EOF'
+const express = require('express');
+const ApplicationController = require('../controllers/ApplicationController');
+const AdvancedStateManager = require('../utils/stateManager');
+const router = express.Router();
+
+router.get('/', ApplicationController.getAllApplications);
+router.get('/state/:state', ApplicationController.getApplicationsByState);
+router.get('/attention/list', async (req, res) => {
+    try {
+        const result = await AdvancedStateManager.getApplicationsRequiringAttention();
+        res.json({ success: true, data: result, message: 'Applications requiring attention retrieved' });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+});
+router.post('/bulk/state', async (req, res) => {
+    try {
+        const { applicationIds, state, reason } = req.body;
+        const changedBy = req.headers['x-user-id'] || 'system';
+
+        if (!Array.isArray(applicationIds) || !state) {
+            return res.status(400).json({ success: false, message: 'applicationIds (array) and state are required' });
+        }
+
+        const result = await AdvancedStateManager.bulkStateUpdate(
+            applicationIds, state.toUpperCase(), reason || 'Bulk state update', changedBy
+        );
+        res.json({ success: true, data: result, message: 'Bulk state update completed' });
+    } catch (error) {
+        res.status(400).json({ success: false, message: error.message });
+    }
+});
+router.put('/:id/cancel-with-cleanup', async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { reason = 'Application canceled with cleanup' } = req.body;
+        const changedBy = req.headers['x-user-id'] || 'system';
+
+        const result = await AdvancedStateManager.cancelApplicationWithCleanup(id, reason, changedBy);
+        res.json({ success: true, data: result, message: result.message });
+    } catch (error) {
+        res.status(400).json({ success: false, message: error.message });
+    }
+});
+router.get('/:id', ApplicationController.getApplicationById);
+router.post('/', ApplicationController.createApplication);
+router.put('/:id/activate', ApplicationController.activateApplication);
+router.put('/:id/suspend', ApplicationController.suspendApplication);
+router.put('/:id/cancel', ApplicationController.cancelApplication);
+router.get('/:id/history', ApplicationController.getStateHistory);
+
+module.exports = router;
+EOF
+Restart the server so the new routes are loaded:
+
+# Stop the previous server with Ctrl+C in its terminal, then:
+npm start
+Subtask 3.3: Test Suspension, Cancellation, and Bulk Updates
+# Suspend the active application from Task 2 (id 1)
+curl -s -X PUT http://localhost:3000/api/applications/1/suspend \
+  -H "Content-Type: application/json" \
+  -H "x-user-id: admin123" \
+  -d '{"reason": "Suspicious usage pattern detected"}'
+
+# Reactivate it
+curl -s -X PUT http://localhost:3000/api/applications/1/activate \
+  -H "Content-Type: application/json" \
+  -H "x-user-id: admin123" \
+  -d '{"reason": "Issue resolved, reactivating"}'
+
+# Cancel with cleanup
+curl -s -X PUT http://localhost:3000/api/applications/1/cancel-with-cleanup \
+  -H "Content-Type: application/json" \
+  -H "x-user-id: admin123" \
+  -d '{"reason": "Customer requested account closure"}'
+
+# Confirm the api_key was revoked (should be null)
+curl -s -X GET http://localhost:3000/api/applications/1
+
+# Create two more applications, then bulk-cancel them
+curl -s -X POST http://localhost:3000/api/applications \
+  -H "Content-Type: application/json" \
+  -d '{"name": "Bulk Test App A", "owner_email": "a@example.com"}'
+
+curl -s -X POST http://localhost:3000/api/applications \
+  -H "Content-Type: application/json" \
+  -d '{"name": "Bulk Test App B", "owner_email": "b@example.com"}'
+
+curl -s -X POST http://localhost:3000/api/applications/bulk/state \
+  -H "Content-Type: application/json" \
+  -H "x-user-id: admin123" \
+  -d '{"applicationIds": [2, 3], "state": "CANCELED", "reason": "Bulk cleanup test"}'
+Deliverable: The suspend call returns "current_state": "SUSPENDED". The cancel-with-cleanup call returns success: true with cleanup.stepsCompleted containing "api_key_revoked". The subsequent GET /api/applications/1 shows "api_key": null. The bulk update call returns summary.total: 2, summary.successful: 2, summary.failed: 0, and both application ids 2 and 3 should attempt the REGISTERED-to-CANCELED transition, which is valid per the state machine.
+
+Expected Outcomes
+A running Express API on port 3000 backed by SQLite that enforces the state machine REGISTERED to ACTIVE/CANCELED, ACTIVE to SUSPENDED/CANCELED, SUSPENDED to ACTIVE/CANCELED, with CANCELED as terminal
+Every state change is recorded in application_states with the previous state, new state, reason, and who made the change, viewable through the history endpoint
+Invalid transitions (such as a no-op activate-when-already-active, or any change from CANCELED) are rejected with HTTP 400 and a clear error message
+Bulk and cleanup operations correctly aggregate per-item success and failure without one failure blocking the rest of the batch
+Troubleshooting
+Server fails to start with SQLITE_CANTOPEN or similar database errors: Check that the database/ directory exists and that database/applications.db was created by the sqlite3 ... < init.sql step in Subtask 1.3 before starting the server.
+curl calls to state-change endpoints return "Invalid state transition" unexpectedly: Check the application's current state first with GET /api/applications/:id and compare it against the STATE_TRANSITIONS map in src/models/ApplicationState.js to confirm the target state is actually reachable from the current one.
+Conclusion
+In this lab, students built a working application lifecycle management API in Node.js and Express, backed by a SQLite database, that enforces a strict state machine for Registered, Active, Suspended, and Canceled applications. Students implemented state transition validation, an auditable history of every state change, and advanced operations including scheduled reactivation, bulk state updates, and a cancellation cleanup routine that revokes API keys. By completing the curl-based verification steps in each task, students confirmed that valid transitions succeed, invalid transitions are rejected with clear error messages, and cleanup and bulk operations behave correctly even when some items fail. This exercise reinforces core patterns for managing entity lifecycles safely in production-style REST APIs.
