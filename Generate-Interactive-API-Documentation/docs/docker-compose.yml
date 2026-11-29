@@ -1,0 +1,43 @@
+version: '3.8'
+
+services:
+  swagger-ui-v1:
+    image: swaggerapi/swagger-ui:latest
+    container_name: api-docs-swagger-ui-v1
+    ports:
+      - "8080:8080"
+    environment:
+      - SWAGGER_JSON=/specs/ecommerce-api.yaml
+      - DEEP_LINKING=true
+      - DISPLAY_REQUEST_DURATION=true
+      - DOC_EXPANSION=list
+      - FILTER=true
+    volumes:
+      - ../specs:/specs:ro
+    restart: unless-stopped
+
+  swagger-ui-v2:
+    image: swaggerapi/swagger-ui:latest
+    container_name: api-docs-swagger-ui-v2
+    ports:
+      - "8081:8080"
+    environment:
+      - SWAGGER_JSON=/specs/ecommerce-api-v2.yaml
+      - DEEP_LINKING=true
+      - DISPLAY_REQUEST_DURATION=true
+      - DOC_EXPANSION=list
+      - FILTER=true
+    volumes:
+      - ../specs:/specs:ro
+    restart: unless-stopped
+
+  redoc:
+    image: redocly/redoc:latest
+    container_name: api-docs-redoc
+    ports:
+      - "8082:80"
+    environment:
+      - SPEC_URL=/specs/ecommerce-api-v2.yaml
+    volumes:
+      - ../specs:/usr/share/nginx/html/specs:ro
+    restart: unless-stopped
