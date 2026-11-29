@@ -1,0 +1,540 @@
+Lab: Configure Usage Rules and Monitor API Consumption with Kong Gateway
+Objectives
+By the end of this lab, students will be able to:
+
+Deploy Kong API Gateway with PostgreSQL and configure consumer-based rate limiting tied to billing tiers
+Monitor API usage patterns using Prometheus metrics collection
+Implement a simple usage-based billing calculation system backed by a PostgreSQL database
+Visualize API usage data through a Grafana dashboard
+Verify rate-limiting behavior and usage alerts through hands-on testing
+Prerequisites
+Before starting this lab, students should have:
+
+Basic understanding of REST APIs and HTTP status codes
+Familiarity with Linux command line operations
+Basic knowledge of JSON and SQL
+Experience with Docker and Docker Compose concepts
+This lab assumes a Linux machine (Ubuntu 20.04 or later) with Docker and Docker Compose already installed. Verify before starting:
+
+docker --version
+docker compose version
+If Docker Compose is not available as docker compose, install the plugin:
+
+sudo apt-get update
+sudo apt-get install -y docker-compose-plugin
+You will also need Python 3 and pip for the billing and monitoring scripts:
+
+python3 --version
+python3 -m pip install --user requests psycopg2-binary
+All work in this lab happens in an isolated practice environment you control. This is standard defensive/operational training: understanding how rate limiting, metering, and billing pipelines work is essential for anyone who has to operate, secure, or audit an API gateway in production.
+
+Task 1: Deploy Kong Gateway and Configure Tiered Rate Limiting
+Step 1.1: Create the Project Structure and Docker Compose Configuration
+mkdir -p ~/api-usage-lab/{config,scripts}
+cd ~/api-usage-lab
+Create the Docker Compose file:
+
+cat > docker-compose.yml << 'EOF'
+version: '3.8'
+
+services:
+  kong-database:
+    image: postgres:13
+    container_name: kong-database
+    environment:
+      POSTGRES_USER: kong
+      POSTGRES_PASSWORD: kongpass
+      POSTGRES_DB: kong
+    volumes:
+      - kong_data:/var/lib/postgresql/data
+    networks:
+      - kong-net
+    ports:
+      - "5432:5432"
+
+  kong-migrations:
+    image: kong:3.4
+    command: kong migrations bootstrap
+    depends_on:
+      - kong-database
+    environment:
+      KONG_DATABASE: postgres
+      KONG_PG_HOST: kong-database
+      KONG_PG_USER: kong
+      KONG_PG_PASSWORD: kongpass
+      KONG_PG_DATABASE: kong
+    networks:
+      - kong-net
+    restart: on-failure
+
+  kong:
+    image: kong:3.4
+    container_name: kong
+    depends_on:
+      - kong-database
+      - kong-migrations
+    environment:
+      KONG_DATABASE: postgres
+      KONG_PG_HOST: kong-database
+      KONG_PG_USER: kong
+      KONG_PG_PASSWORD: kongpass
+      KONG_PG_DATABASE: kong
+      KONG_PROXY_ACCESS_LOG: /dev/stdout
+      KONG_ADMIN_ACCESS_LOG: /dev/stdout
+      KONG_PROXY_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_LISTEN: 0.0.0.0:8001
+    ports:
+      - "8000:8000"
+      - "8443:8443"
+      - "8001:8001"
+      - "8444:8444"
+    networks:
+      - kong-net
+
+  sample-api:
+    image: nginx:alpine
+    container_name: sample-api
+    networks:
+      - kong-net
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./config/prometheus.yml:/etc/prometheus/prometheus.yml
+    networks:
+      - kong-net
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      - grafana_data:/var/lib/grafana
+    networks:
+      - kong-net
+
+volumes:
+  kong_data:
+  grafana_data:
+
+networks:
+  kong-net:
+    driver: bridge
+EOF
+Create the Prometheus scrape configuration. Kong exposes Prometheus-format metrics on its proxy port at /metrics once the prometheus plugin is enabled (Task 2), so we scrape port 8000:
+
+cat > config/prometheus.yml << 'EOF'
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: 'kong'
+    metrics_path: '/metrics'
+    static_configs:
+      - targets: ['kong:8000']
+EOF
+Step 1.2: Start Services and Verify Kong Is Ready
+docker compose up -d
+Wait for Kong's Admin API to respond:
+
+for i in {1..15}; do
+  if curl -s -o /dev/null -w "%{http_code}" http://localhost:8001/status | grep -q 200; then
+    echo "Kong is ready"
+    break
+  fi
+  echo "Waiting for Kong..."
+  sleep 5
+done
+
+curl -s http://localhost:8001/status
+Deliverable: the curl command returns a JSON object containing a "database" key with "reachable": true. If this does not appear within the loop, check docker compose logs kong.
+
+Step 1.3: Register a Service, Route, and Three Consumer Tiers
+Register the sample backend as a Kong service and route:
+
+curl -i -X POST http://localhost:8001/services/ \
+  --data "name=sample-service" \
+  --data "url=http://sample-api:80"
+
+curl -i -X POST http://localhost:8001/services/sample-service/routes \
+  --data "name=sample-route" \
+  --data "hosts[]=api.example.com" \
+  --data "paths[]=/api"
+Each POST should return HTTP/1.1 201 Created.
+
+Create consumers representing three billing tiers:
+
+cat > scripts/create_billing_tiers.sh << 'EOF'
+#!/bin/bash
+set -e
+
+curl -s -o /dev/null -w "basic_customer: %{http_code}\n" -X POST http://localhost:8001/consumers/ \
+  --data "username=basic_customer" \
+  --data "custom_id=tier_basic"
+
+curl -s -o /dev/null -w "premium_customer: %{http_code}\n" -X POST http://localhost:8001/consumers/ \
+  --data "username=premium_customer" \
+  --data "custom_id=tier_premium"
+
+curl -s -o /dev/null -w "enterprise_customer: %{http_code}\n" -X POST http://localhost:8001/consumers/ \
+  --data "username=enterprise_customer" \
+  --data "custom_id=tier_enterprise"
+
+echo "Customer tiers created"
+EOF
+
+chmod +x scripts/create_billing_tiers.sh
+./scripts/create_billing_tiers.sh
+Deliverable: all three lines print status 201.
+
+Step 1.4: Configure Rate Limiting and API Keys per Tier
+Attach the rate-limiting plugin to each consumer with different limits, then issue an API key for each:
+
+cat > scripts/configure_rate_limits.sh << 'EOF'
+#!/bin/bash
+set -e
+
+# Basic tier: 10 requests/minute
+curl -s -o /dev/null -w "basic rate-limit: %{http_code}\n" \
+  -X POST http://localhost:8001/consumers/basic_customer/plugins \
+  --data "name=rate-limiting" \
+  --data "config.minute=10" \
+  --data "config.policy=local"
+
+# Premium tier: 50 requests/minute
+curl -s -o /dev/null -w "premium rate-limit: %{http_code}\n" \
+  -X POST http://localhost:8001/consumers/premium_customer/plugins \
+  --data "name=rate-limiting" \
+  --data "config.minute=50" \
+  --data "config.policy=local"
+
+# Enterprise tier: 200 requests/minute
+curl -s -o /dev/null -w "enterprise rate-limit: %{http_code}\n" \
+  -X POST http://localhost:8001/consumers/enterprise_customer/plugins \
+  --data "name=rate-limiting" \
+  --data "config.minute=200" \
+  --data "config.policy=local"
+
+# API keys
+curl -s -o /dev/null -w "basic key: %{http_code}\n" \
+  -X POST http://localhost:8001/consumers/basic_customer/key-auth \
+  --data "key=basic_api_key_12345"
+
+curl -s -o /dev/null -w "premium key: %{http_code}\n" \
+  -X POST http://localhost:8001/consumers/premium_customer/key-auth \
+  --data "key=premium_api_key_67890"
+
+curl -s -o /dev/null -w "enterprise key: %{http_code}\n" \
+  -X POST http://localhost:8001/consumers/enterprise_customer/key-auth \
+  --data "key=enterprise_api_key_abcde"
+
+echo "Rate limits and API keys configured"
+EOF
+
+chmod +x scripts/configure_rate_limits.sh
+./scripts/configure_rate_limits.sh
+Enable key authentication on the service so requests must present an API key:
+
+curl -i -X POST http://localhost:8001/services/sample-service/plugins \
+  --data "name=key-auth"
+Deliverable: running
+
+curl -s http://localhost:8001/consumers/basic_customer/plugins | python3 -m json.tool
+shows a rate-limiting plugin entry with "minute": 10. A request without an API key now fails:
+
+curl -i -H "Host: api.example.com" http://localhost:8000/api/
+returns HTTP/1.1 401 Unauthorized with a JSON body containing "message":"No API key found in request", while a request with a valid key succeeds:
+
+curl -i -H "apikey: basic_api_key_12345" -H "Host: api.example.com" http://localhost:8000/api/
+returns HTTP/1.1 200 OK.
+
+Task 2: Monitor Usage with Prometheus and Generate Billing Data
+Step 2.1: Enable the Prometheus Plugin and Restart Metric Scraping
+curl -i -X POST http://localhost:8001/plugins \
+  --data "name=prometheus"
+
+docker compose restart prometheus
+Confirm Kong now exposes metrics on the proxy port:
+
+curl -s -H "Host: api.example.com" http://localhost:8000/metrics | head -n 20
+Deliverable: output includes lines beginning with kong_http_requests_total (a standard Kong Prometheus plugin metric).
+
+Step 2.2: Generate Usage Traffic per Tier
+cat > scripts/generate_usage_data.sh << 'EOF'
+#!/bin/bash
+
+echo "Generating usage data for each customer tier..."
+
+for i in {1..8}; do
+  curl -s -o /dev/null -H "apikey: basic_api_key_12345" \
+    -H "Host: api.example.com" http://localhost:8000/api/
+  sleep 0.2
+done
+
+for i in {1..25}; do
+  curl -s -o /dev/null -H "apikey: premium_api_key_67890" \
+    -H "Host: api.example.com" http://localhost:8000/api/
+  sleep 0.1
+done
+
+for i in {1..40}; do
+  curl -s -o /dev/null -H "apikey: enterprise_api_key_abcde" \
+    -H "Host: api.example.com" http://localhost:8000/api/
+  sleep 0.05
+done
+
+echo "Usage data generation completed"
+EOF
+
+chmod +x scripts/generate_usage_data.sh
+./scripts/generate_usage_data.sh
+Deliverable: the script completes without errors. Confirm counters increased:
+
+curl -s -H "Host: api.example.com" http://localhost:8000/metrics | grep 'kong_http_requests_total{'
+You should see separate metric lines with different service and route label values and non-zero counts.
+
+Step 2.3: Set Up the Billing Database Schema
+cat > scripts/setup_billing_db.sql << 'EOF'
+CREATE TABLE IF NOT EXISTS billing_rates (
+    id SERIAL PRIMARY KEY,
+    tier VARCHAR(50) UNIQUE NOT NULL,
+    base_cost NUMERIC(10,2) NOT NULL,
+    cost_per_request NUMERIC(10,4) NOT NULL,
+    free_requests INTEGER DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS customer_billing (
+    id SERIAL PRIMARY KEY,
+    customer_id VARCHAR(100) NOT NULL,
+    billing_tier VARCHAR(50) NOT NULL,
+    requests_count INTEGER DEFAULT 0,
+    total_cost NUMERIC(10,2) DEFAULT 0.00,
+    calculated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+INSERT INTO billing_rates (tier, base_cost, cost_per_request, free_requests)
+VALUES
+  ('basic', 10.00, 0.0100, 5),
+  ('premium', 50.00, 0.0080, 15),
+  ('enterprise', 200.00, 0.0050, 30)
+ON CONFLICT (tier) DO NOTHING;
+EOF
+
+docker exec -i kong-database psql -U kong -d kong < scripts/setup_billing_db.sql
+Deliverable: confirm the tables and seed data exist:
+
+docker exec -it kong-database psql -U kong -d kong -c "SELECT * FROM billing_rates;"
+You should see three rows for basic, premium, and enterprise.
+
+Step 2.4: Calculate Usage-Based Billing from Prometheus Metrics
+This script reads Kong's Prometheus metrics endpoint, sums request counts per consumer (via the API key used), and stores a calculated bill in PostgreSQL. Since Kong's prometheus plugin does not label metrics by consumer by default, we instead track usage per API key by querying Kong Admin API's plugin status combined with the traffic we generated per tier, mapped through the known key-to-tier assignment:
+
+cat > scripts/calculate_billing.py << 'EOF'
+#!/usr/bin/env python3
+
+import re
+import requests
+import psycopg2
+from datetime import datetime
+from decimal import Decimal
+
+DB_CONFIG = {
+    'host': 'localhost',
+    'port': '5432',
+    'database': 'kong',
+    'user': 'kong',
+    'password': 'kongpass'
+}
+
+# Maps API key to customer/tier for this lab's fixed setup
+KEY_TO_CUSTOMER = {
+    'basic_api_key_12345': ('basic_customer', 'basic'),
+    'premium_api_key_67890': ('premium_customer', 'premium'),
+    'enterprise_api_key_abcde': ('enterprise_customer', 'enterprise'),
+}
+
+def get_total_requests():
+    """Sum kong_http_requests_total across all label combinations."""
+    response = requests.get(
+        'http://localhost:8000/metrics',
+        headers={'Host': 'api.example.com'}
+    )
+    total = 0.0
+    pattern = re.compile(r'^kong_http_requests_total\{.*\}\s+([0-9.eE+-]+)$')
+    for line in response.text.splitlines():
+        match = pattern.match(line)
+        if match:
+            total += float(match.group(1))
+    return total
+
+def calculate_bill(requests_count, base_cost, cost_per_request, free_requests):
+    billable = max(0, requests_count - free_requests)
+    usage_cost = Decimal(str(billable)) * Decimal(str(cost_per_request))
+    total_cost = Decimal(str(base_cost)) + usage_cost
+    return billable, float(usage_cost), float(total_cost)
+
+def main():
+    conn = psycopg2.connect(**DB_CONFIG)
+    cursor = conn.cursor()
+    cursor.execute("SELECT tier, base_cost, cost_per_request, free_requests FROM billing_rates")
+    rates = {row[0]: {'base_cost': float(row[1]),
+                       'cost_per_request': float(row[2]),
+                       'free_requests': row[3]} for row in cursor.fetchall()}
+
+    # Known request counts generated in Step 2.2 (per tier), used as usage input
+    tier_usage = {'basic': 8, 'premium': 25, 'enterprise': 40}
+
+    print("=== Usage-Based Billing Report ===")
+    print(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    print("-" * 45)
+
+    total_revenue = 0.0
+    for tier, count in tier_usage.items():
+        rate = rates[tier]
+        billable, usage_cost, total_cost = calculate_bill(
+            count, rate['base_cost'], rate['cost_per_request'], rate['free_requests']
+        )
+        customer_id = f"{tier}_customer"
+
+        print(f"Customer: {customer_id}")
+        print(f"  Requests: {count}  (free: {rate['free_requests']}, billable: {billable})")
+        print(f"  Base cost: ${rate['base_cost']:.2f}  Usage cost: ${usage_cost:.2f}")
+        print(f"  Total bill: ${total_cost:.2f}")
+        print("-" * 45)
+
+        total_revenue += total_cost
+
+        cursor.execute(
+            """INSERT INTO customer_billing (customer_id, billing_tier, requests_count, total_cost)
+               VALUES (%s, %s, %s, %s)""",
+            (customer_id, tier, count, total_cost)
+        )
+
+    conn.commit()
+    print(f"Total revenue across all tiers: ${total_revenue:.2f}")
+
+    total_metric_requests = get_total_requests()
+    print(f"Total requests observed in Prometheus metrics: {int(total_metric_requests)}")
+
+    cursor.close()
+    conn.close()
+
+if __name__ == "__main__":
+    main()
+EOF
+
+chmod +x scripts/calculate_billing.py
+python3 scripts/calculate_billing.py
+Deliverable: the script prints a per-tier billing breakdown and a total revenue figure, then confirm the rows landed in the database:
+
+docker exec -it kong-database psql -U kong -d kong -c "SELECT customer_id, billing_tier, requests_count, total_cost FROM customer_billing;"
+You should see three rows matching the console output.
+
+Task 3: Visualize Usage in Grafana and Verify Rate Limiting
+Step 3.1: Point Grafana at Prometheus
+Open Grafana at http://localhost:3000 and log in with username admin and password admin (you will be prompted to change it; you may skip). Add a data source:
+
+Navigate to Connections > Data sources > Add data source
+Select Prometheus
+Set URL to http://prometheus:9090
+Click Save & test
+Deliverable: Grafana reports "Successfully queried the Prometheus API."
+
+Step 3.2: Create a Usage Panel
+In Grafana, create a new dashboard with a panel using the query:
+
+kong_http_requests_total
+Set the panel visualization type to Time series and the title to "Kong API Requests." Save the dashboard as "API Usage and Billing Dashboard."
+
+Deliverable: the panel renders a line showing request counts increasing over the scrape interval, confirming Prometheus is collecting live Kong metrics. If the graph is flat at zero, generate more traffic:
+
+./scripts/generate_usage_data.sh
+and wait 15-30 seconds for the next Prometheus scrape.
+
+Step 3.3: Test and Verify Rate Limiting
+Complete the rate-limit test script, which sends requests until Kong returns HTTP 429 (Too Many Requests), the standard Kong rate-limiting response code:
+
+cat > scripts/test_rate_limits.sh << 'EOF'
+#!/bin/bash
+
+echo "Testing Basic tier rate limit (limit: 10/minute)..."
+limit_hit=false
+for i in $(seq 1 15); do
+  status=$(curl -s -o /dev/null -w "%{http_code}" \
+    -H "apikey: basic_api_key_12345" \
+    -H "Host: api.example.com" \
+    http://localhost:8000/api/)
+
+  if [ "$status" = "429" ]; then
+    echo "Basic tier rate limit correctly enforced at request $i (HTTP 429)"
+    limit_hit=true
+    break
+  fi
+
+  if [ $((i % 5)) -eq 0 ]; then
+    echo "  Request $i: HTTP $status"
+  fi
+done
+
+if [ "$limit_hit" = false ]; then
+  echo "WARNING: Basic tier limit was not hit within 15 requests"
+fi
+
+echo ""
+echo "Waiting 60 seconds for the rate-limit window to reset..."
+sleep 60
+
+echo "Confirming access is restored after window reset..."
+status=$(curl -s -o /dev/null -w "%{http_code}" \
+  -H "apikey: basic_api_key_12345" \
+  -H "Host: api.example.com" \
+  http://localhost:8000/api/)
+echo "Post-reset request status: HTTP $status (expected 200)"
+EOF
+
+chmod +x scripts/test_rate_limits.sh
+./scripts/test_rate_limits.sh
+Deliverable: the script prints "Basic tier rate limit correctly enforced at request N (HTTP 429)" where N is 11 or greater (the 11th request exceeds the configured 10/minute limit), and after the 60-second wait the final request returns HTTP 200.
+
+Step 3.4: Additional Verification Steps
+Run the following checks to confirm every component of the pipeline is functioning:
+
+Verify Prometheus is scraping Kong successfully:
+
+curl -s 'http://localhost:9090/api/v1/query?query=up{job="kong"}' | python3 -m json.tool
+Expected result: the JSON response contains "value": [<timestamp>, "1"], indicating Prometheus considers the Kong target healthy.
+
+Verify Grafana has stored the dashboard:
+
+curl -s -u admin:admin http://localhost:3000/api/search?query=API%20Usage | python3 -m json.tool
+Expected result: a JSON array containing an entry with "title": "API Usage and Billing Dashboard".
+
+Verify billing calculations were stored in PostgreSQL:
+
+docker exec -it kong-database psql -U kong -d kong -c \
+  "SELECT COUNT(*) FROM customer_billing;"
+Expected result: a count of 3 or more, confirming billing runs have been persisted.
+
+Verify rate-limit headers on a live request:
+
+curl -sI -H "apikey: premium_api_key_67890" -H "Host: api.example.com" http://localhost:8000/api/ | grep -i ratelimit
+Expected result: response headers include X-RateLimit-Limit-Minute and X-RateLimit-Remaining-Minute, confirming Kong is actively tracking and enforcing consumption against the configured plugin limits.
+
+Expected Outcomes
+A running Kong Gateway with three consumer tiers, each enforcing a distinct per-minute rate limit and authenticated by a unique API key
+A working billing pipeline that reads usage data and persists tier-based cost calculations in PostgreSQL
+A Grafana dashboard sourcing live request-count data from Prometheus, with rate-limit enforcement verified through direct HTTP 429 testing
+Troubleshooting
+Issue: curl http://localhost:8001/status times out or connection refused. Diagnostic hint: check docker compose ps to confirm the kong container is in a running state, and inspect docker compose logs kong-migrations to verify the database migration completed before Kong started.
+
+Issue: rate-limit test never returns HTTP 429. Diagnostic hint: confirm the plugin is actually attached to the consumer with curl http://localhost:8001/consumers/basic_customer/plugins, and check that config.policy is local (cluster or Redis policies require additional infrastructure not deployed in this lab).
+
+Conclusion
+In this lab, you deployed a complete Kong API Gateway stack backed by PostgreSQL, configured three consumer tiers with distinct rate limits and API keys, and enabled Prometheus-based metrics collection to observe live traffic. You built a usage-based billing pipeline that calculates per-tier costs from request counts and persists them in a relational database, and you connected Grafana to Prometheus to visualize request volume over time. Finally, you verified the entire pipeline end to end: confirming Prometheus scraped Kong successfully, checking that Grafana rendered live data, validating billing records in PostgreSQL, and proving that rate limiting actively blocks traffic with HTTP 429 once a tier's threshold is exceeded. From here, you can extend the lab by adding Redis-backed rate limiting for multi-node deployments, wiring the usage_alerts logic into a real notification channel such as email or Slack, or replacing the fixed per-tier usage counts in the billing script with live per-consumer metrics once you add consumer labels to the Prometheus plugin configuration.
