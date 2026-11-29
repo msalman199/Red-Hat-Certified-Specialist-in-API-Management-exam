@@ -1,0 +1,145 @@
+{
+  "info": {
+    "name": "Secure API Tests",
+    "description": "Collection for testing OAuth2 and API Key authentication"
+  },
+  "item": [
+    {
+      "name": "OAuth2 Tests",
+      "item": [
+        {
+          "name": "Get Access Token (Client Credentials)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/x-www-form-urlencoded"
+              }
+            ],
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "grant_type",
+                  "value": "client_credentials"
+                },
+                {
+                  "key": "client_id",
+                  "value": "demo-client"
+                },
+                {
+                  "key": "client_secret",
+                  "value": "demo-secret"
+                }
+              ]
+            },
+            "url": {
+              "raw": "http://localhost:3000/oauth/token",
+              "host": ["localhost"],
+              "port": "3000",
+              "path": ["oauth", "token"]
+            }
+          }
+        },
+        {
+          "name": "Access Protected Resource",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{access_token}}"
+              }
+            ],
+            "url": {
+              "raw": "http://localhost:3000/api/protected",
+              "host": ["localhost"],
+              "port": "3000",
+              "path": ["api", "protected"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "API Key Tests",
+      "item": [
+        {
+          "name": "Public Endpoint",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "http://localhost:3002/api/public",
+              "host": ["localhost"],
+              "port": "3002",
+              "path": ["api", "public"]
+            }
+          }
+        },
+        {
+          "name": "Basic Access - Read Data",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "basic-key-123"
+              }
+            ],
+            "url": {
+              "raw": "http://localhost:3002/api/data",
+              "host": ["localhost"],
+              "port": "3002",
+              "path": ["api", "data"]
+            }
+          }
+        },
+        {
+          "name": "Premium Access - Create Data",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "premium-key-456"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Test Item\",\n  \"value\": 750\n}"
+            },
+            "url": {
+              "raw": "http://localhost:3002/api/data",
+              "host": ["localhost"],
+              "port": "3002",
+              "path": ["api", "data"]
+            }
+          }
+        },
+        {
+          "name": "Admin Access - List Keys",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "admin-key-789"
+              }
+            ],
+            "url": {
+              "raw": "http://localhost:3002/api/admin/keys",
+              "host": ["localhost"],
+              "port": "3002",
+              "path": ["api", "admin", "keys"]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

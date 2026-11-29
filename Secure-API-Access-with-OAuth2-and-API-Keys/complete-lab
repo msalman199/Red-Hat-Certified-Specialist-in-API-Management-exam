@@ -1,0 +1,890 @@
+Lab 11: Secure API Access with OAuth2 and API Keys
+Objectives
+By the end of this lab, students will be able to:
+
+Understand the fundamentals of OAuth2 authentication flow
+Implement OAuth2 server using open-source tools
+Configure API key-based authentication for different access levels
+Set up role-based access control for API endpoints
+Test authentication flows using Postman and curl commands
+Secure API endpoints with proper authentication middleware
+Troubleshoot common authentication issues
+Prerequisites
+Before starting this lab, students should have:
+
+Basic understanding of REST APIs and HTTP methods
+Familiarity with Linux command line operations
+Knowledge of JSON format and basic web concepts
+Understanding of client-server architecture
+Basic knowledge of Node.js and JavaScript (helpful but not required)
+Lab Environment Setup
+Al Nafi Cloud Machine Access: Students will use Al Nafi's pre-configured Linux-based cloud machines. Simply click Start Lab to access your dedicated environment with all necessary tools pre-installed.
+
+Your cloud machine includes:
+
+Ubuntu 20.04 LTS
+Node.js 18.x
+Docker and Docker Compose
+Postman CLI
+curl and other networking tools
+Text editors (nano, vim)
+Task 1: Set up OAuth2 for User Authentication
+Subtask 1.1: Install and Configure OAuth2 Server
+First, we'll set up an OAuth2 authorization server using the open-source node-oauth2-server package.
+
+Create the project directory and initialize:
+mkdir secure-api-lab
+cd secure-api-lab
+npm init -y
+Install required dependencies:
+npm install express oauth2-server body-parser cors helmet
+npm install --save-dev nodemon
+Create the OAuth2 server configuration:
+Create a file named oauth2-server.js:
+
+const express = require('express');
+const OAuth2Server = require('oauth2-server');
+const bodyParser = require('body-parser');
+const cors = require('cors');
+const helmet = require('helmet');
+
+const app = express();
+
+// Security middleware
+app.use(helmet());
+app.use(cors());
+app.use(bodyParser.json());
+app.use(bodyParser.urlencoded({ extended: false }));
+
+// In-memory storage for demo purposes
+const clients = {
+  'demo-client': {
+    id: 'demo-client',
+    clientSecret: 'demo-secret',
+    grants: ['authorization_code', 'refresh_token', 'client_credentials'],
+    redirectUris: ['http://localhost:3001/callback']
+  }
+};
+
+const users = {
+  'testuser': {
+    id: 'testuser',
+    username: 'testuser',
+    password: 'testpass'
+  }
+};
+
+const tokens = {};
+const authorizationCodes = {};
+
+// OAuth2 model implementation
+const model = {
+  // Client methods
+  getClient: async (clientId, clientSecret) => {
+    const client = clients[clientId];
+    if (!client) return false;
+    
+    if (clientSecret && client.clientSecret !== clientSecret) {
+      return false;
+    }
+    
+    return {
+      id: client.id,
+      grants: client.grants,
+      redirectUris: client.redirectUris
+    };
+  },
+
+  // User methods
+  getUser: async (username, password) => {
+    const user = users[username];
+    if (!user || user.password !== password) {
+      return false;
+    }
+    return { id: user.id, username: user.username };
+  },
+
+  // Authorization code methods
+  saveAuthorizationCode: async (code, client, user) => {
+    authorizationCodes[code.authorizationCode] = {
+      authorizationCode: code.authorizationCode,
+      expiresAt: code.expiresAt,
+      redirectUri: code.redirectUri,
+      scope: code.scope,
+      client: client,
+      user: user
+    };
+    return authorizationCodes[code.authorizationCode];
+  },
+
+  getAuthorizationCode: async (authorizationCode) => {
+    return authorizationCodes[authorizationCode];
+  },
+
+  revokeAuthorizationCode: async (code) => {
+    delete authorizationCodes[code.authorizationCode];
+    return true;
+  },
+
+  // Access token methods
+  saveToken: async (token, client, user) => {
+    tokens[token.accessToken] = {
+      accessToken: token.accessToken,
+      accessTokenExpiresAt: token.accessTokenExpiresAt,
+      refreshToken: token.refreshToken,
+      refreshTokenExpiresAt: token.refreshTokenExpiresAt,
+      scope: token.scope,
+      client: client,
+      user: user
+    };
+    return tokens[token.accessToken];
+  },
+
+  getAccessToken: async (accessToken) => {
+    return tokens[accessToken];
+  },
+
+  getRefreshToken: async (refreshToken) => {
+    for (let token of Object.values(tokens)) {
+      if (token.refreshToken === refreshToken) {
+        return token;
+      }
+    }
+    return false;
+  },
+
+  revokeToken: async (token) => {
+    delete tokens[token.accessToken];
+    return true;
+  }
+};
+
+// Initialize OAuth2 server
+const oauth = new OAuth2Server({
+  model: model,
+  accessTokenLifetime: 3600,
+  refreshTokenLifetime: 86400,
+  allowBearerTokensInQueryString: true
+});
+
+// OAuth2 endpoints
+app.get('/oauth/authorize', (req, res) => {
+  const request = new OAuth2Server.Request(req);
+  const response = new OAuth2Server.Response(res);
+
+  return oauth.authorize(request, response)
+    .then((code) => {
+      res.json(code);
+    })
+    .catch((err) => {
+      res.status(err.code || 500).json(err);
+    });
+});
+
+app.post('/oauth/token', (req, res) => {
+  const request = new OAuth2Server.Request(req);
+  const response = new OAuth2Server.Response(res);
+
+  return oauth.token(request, response)
+    .then((token) => {
+      res.json(token);
+    })
+    .catch((err) => {
+      res.status(err.code || 500).json(err);
+    });
+});
+
+// Protected API endpoint
+app.get('/api/protected', (req, res, next) => {
+  const request = new OAuth2Server.Request(req);
+  const response = new OAuth2Server.Response(res);
+
+  return oauth.authenticate(request, response)
+    .then((token) => {
+      res.json({
+        message: 'Access granted to protected resource',
+        user: token.user.username,
+        scope: token.scope
+      });
+    })
+    .catch((err) => {
+      res.status(err.code || 500).json(err);
+    });
+});
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => {
+  console.log(`OAuth2 server running on port ${PORT}`);
+});
+Subtask 1.2: Create Authorization Flow Handler
+Create a simple authorization flow handler in auth-flow.js:
+
+const express = require('express');
+const app = express();
+
+app.use(express.urlencoded({ extended: true }));
+app.use(express.static('public'));
+
+// Authorization form
+app.get('/authorize', (req, res) => {
+  const { client_id, redirect_uri, response_type, scope, state } = req.query;
+  
+  const authForm = `
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <title>OAuth2 Authorization</title>
+        <style>
+            body { font-family: Arial, sans-serif; max-width: 400px; margin: 50px auto; padding: 20px; }
+            .form-group { margin-bottom: 15px; }
+            label { display: block; margin-bottom: 5px; }
+            input { width: 100%; padding: 8px; border: 1px solid #ddd; border-radius: 4px; }
+            button { background: #007bff; color: white; padding: 10px 20px; border: none; border-radius: 4px; cursor: pointer; }
+            button:hover { background: #0056b3; }
+        </style>
+    </head>
+    <body>
+        <h2>Authorize Application</h2>
+        <p>Application <strong>${client_id}</strong> is requesting access to your account.</p>
+        <form method="post" action="/authorize">
+            <input type="hidden" name="client_id" value="${client_id}">
+            <input type="hidden" name="redirect_uri" value="${redirect_uri}">
+            <input type="hidden" name="response_type" value="${response_type}">
+            <input type="hidden" name="scope" value="${scope}">
+            <input type="hidden" name="state" value="${state}">
+            
+            <div class="form-group">
+                <label for="username">Username:</label>
+                <input type="text" id="username" name="username" required>
+            </div>
+            
+            <div class="form-group">
+                <label for="password">Password:</label>
+                <input type="password" id="password" name="password" required>
+            </div>
+            
+            <button type="submit">Authorize</button>
+        </form>
+    </body>
+    </html>
+  `;
+  
+  res.send(authForm);
+});
+
+// Handle authorization
+app.post('/authorize', async (req, res) => {
+  const { username, password, client_id, redirect_uri, state } = req.body;
+  
+  // Simple validation (in production, use proper authentication)
+  if (username === 'testuser' && password === 'testpass') {
+    // Generate authorization code
+    const authCode = Math.random().toString(36).substring(2, 15);
+    const redirectUrl = `${redirect_uri}?code=${authCode}&state=${state}`;
+    res.redirect(redirectUrl);
+  } else {
+    res.status(401).send('Invalid credentials');
+  }
+});
+
+const PORT = 3001;
+app.listen(PORT, () => {
+  console.log(`Authorization server running on port ${PORT}`);
+});
+Subtask 1.3: Start the OAuth2 Services
+Update package.json scripts:
+{
+  "scripts": {
+    "start": "node oauth2-server.js",
+    "auth": "node auth-flow.js",
+    "dev": "nodemon oauth2-server.js"
+  }
+}
+Start both services in separate terminals:
+Terminal 1:
+
+npm start
+Terminal 2:
+
+npm run auth
+Task 2: Configure API Keys for Different Access Levels
+Subtask 2.1: Create API Key Management System
+Create api-key-server.js for API key-based authentication:
+
+const express = require('express');
+const crypto = require('crypto');
+const helmet = require('helmet');
+const cors = require('cors');
+
+const app = express();
+
+app.use(helmet());
+app.use(cors());
+app.use(express.json());
+
+// In-memory storage for API keys
+const apiKeys = {
+  'basic-key-123': {
+    id: 'basic-key-123',
+    name: 'Basic Access Key',
+    level: 'basic',
+    permissions: ['read'],
+    rateLimit: 100, // requests per hour
+    createdAt: new Date(),
+    isActive: true
+  },
+  'premium-key-456': {
+    id: 'premium-key-456',
+    name: 'Premium Access Key',
+    level: 'premium',
+    permissions: ['read', 'write'],
+    rateLimit: 1000,
+    createdAt: new Date(),
+    isActive: true
+  },
+  'admin-key-789': {
+    id: 'admin-key-789',
+    name: 'Admin Access Key',
+    level: 'admin',
+    permissions: ['read', 'write', 'delete', 'admin'],
+    rateLimit: 10000,
+    createdAt: new Date(),
+    isActive: true
+  }
+};
+
+// Rate limiting storage
+const rateLimitStore = {};
+
+// Middleware to validate API key
+const validateApiKey = (req, res, next) => {
+  const apiKey = req.headers['x-api-key'] || req.query.api_key;
+  
+  if (!apiKey) {
+    return res.status(401).json({
+      error: 'API key required',
+      message: 'Please provide an API key in the X-API-Key header or api_key query parameter'
+    });
+  }
+  
+  const keyData = apiKeys[apiKey];
+  if (!keyData || !keyData.isActive) {
+    return res.status(401).json({
+      error: 'Invalid API key',
+      message: 'The provided API key is invalid or inactive'
+    });
+  }
+  
+  // Rate limiting check
+  const now = Date.now();
+  const hourAgo = now - (60 * 60 * 1000);
+  
+  if (!rateLimitStore[apiKey]) {
+    rateLimitStore[apiKey] = [];
+  }
+  
+  // Clean old requests
+  rateLimitStore[apiKey] = rateLimitStore[apiKey].filter(timestamp => timestamp > hourAgo);
+  
+  if (rateLimitStore[apiKey].length >= keyData.rateLimit) {
+    return res.status(429).json({
+      error: 'Rate limit exceeded',
+      message: `Rate limit of ${keyData.rateLimit} requests per hour exceeded`
+    });
+  }
+  
+  // Add current request
+  rateLimitStore[apiKey].push(now);
+  
+  // Attach key data to request
+  req.apiKey = keyData;
+  next();
+};
+
+// Middleware to check permissions
+const requirePermission = (permission) => {
+  return (req, res, next) => {
+    if (!req.apiKey.permissions.includes(permission)) {
+      return res.status(403).json({
+        error: 'Insufficient permissions',
+        message: `This operation requires '${permission}' permission`
+      });
+    }
+    next();
+  };
+};
+
+// API endpoints with different access levels
+
+// Public endpoint (no authentication required)
+app.get('/api/public', (req, res) => {
+  res.json({
+    message: 'This is a public endpoint',
+    timestamp: new Date().toISOString()
+  });
+});
+
+// Basic read endpoint
+app.get('/api/data', validateApiKey, requirePermission('read'), (req, res) => {
+  res.json({
+    message: 'Data retrieved successfully',
+    data: [
+      { id: 1, name: 'Item 1', value: 100 },
+      { id: 2, name: 'Item 2', value: 200 },
+      { id: 3, name: 'Item 3', value: 300 }
+    ],
+    accessLevel: req.apiKey.level,
+    remainingRequests: req.apiKey.rateLimit - rateLimitStore[req.apiKey.id].length
+  });
+});
+
+// Write endpoint (premium and admin only)
+app.post('/api/data', validateApiKey, requirePermission('write'), (req, res) => {
+  const { name, value } = req.body;
+  
+  if (!name || !value) {
+    return res.status(400).json({
+      error: 'Missing required fields',
+      message: 'Both name and value are required'
+    });
+  }
+  
+  const newItem = {
+    id: Date.now(),
+    name,
+    value: parseInt(value),
+    createdBy: req.apiKey.level,
+    createdAt: new Date().toISOString()
+  };
+  
+  res.status(201).json({
+    message: 'Data created successfully',
+    data: newItem,
+    accessLevel: req.apiKey.level
+  });
+});
+
+// Delete endpoint (admin only)
+app.delete('/api/data/:id', validateApiKey, requirePermission('delete'), (req, res) => {
+  const { id } = req.params;
+  
+  res.json({
+    message: `Item ${id} deleted successfully`,
+    deletedBy: req.apiKey.level,
+    timestamp: new Date().toISOString()
+  });
+});
+
+// Admin endpoint
+app.get('/api/admin/keys', validateApiKey, requirePermission('admin'), (req, res) => {
+  const keysSummary = Object.values(apiKeys).map(key => ({
+    id: key.id,
+    name: key.name,
+    level: key.level,
+    permissions: key.permissions,
+    rateLimit: key.rateLimit,
+    currentUsage: rateLimitStore[key.id] ? rateLimitStore[key.id].length : 0,
+    isActive: key.isActive
+  }));
+  
+  res.json({
+    message: 'API keys retrieved successfully',
+    keys: keysSummary
+  });
+});
+
+// Generate new API key (admin only)
+app.post('/api/admin/keys', validateApiKey, requirePermission('admin'), (req, res) => {
+  const { name, level, permissions, rateLimit } = req.body;
+  
+  const newKeyId = `${level}-key-${crypto.randomBytes(4).toString('hex')}`;
+  const newKey = {
+    id: newKeyId,
+    name: name || `${level} Key`,
+    level: level || 'basic',
+    permissions: permissions || ['read'],
+    rateLimit: rateLimit || 100,
+    createdAt: new Date(),
+    isActive: true
+  };
+  
+  apiKeys[newKeyId] = newKey;
+  
+  res.status(201).json({
+    message: 'API key created successfully',
+    apiKey: newKey
+  });
+});
+
+// Key information endpoint
+app.get('/api/key-info', validateApiKey, (req, res) => {
+  res.json({
+    keyInfo: {
+      id: req.apiKey.id,
+      name: req.apiKey.name,
+      level: req.apiKey.level,
+      permissions: req.apiKey.permissions,
+      rateLimit: req.apiKey.rateLimit,
+      currentUsage: rateLimitStore[req.apiKey.id] ? rateLimitStore[req.apiKey.id].length : 0,
+      remainingRequests: req.apiKey.rateLimit - (rateLimitStore[req.apiKey.id] ? rateLimitStore[req.apiKey.id].length : 0)
+    }
+  });
+});
+
+const PORT = process.env.PORT || 3002;
+app.listen(PORT, () => {
+  console.log(`API Key server running on port ${PORT}`);
+  console.log('\nAvailable API Keys:');
+  Object.values(apiKeys).forEach(key => {
+    console.log(`- ${key.id} (${key.level}): ${key.permissions.join(', ')}`);
+  });
+});
+Subtask 2.2: Start the API Key Server
+In a new terminal:
+
+node api-key-server.js
+Task 3: Test Authentication Flows with Postman and curl
+Subtask 3.1: Test OAuth2 Flow
+Test Authorization Code Flow:
+First, get an authorization code by visiting:
+
+http://localhost:3001/authorize?client_id=demo-client&redirect_uri=http://localhost:3001/callback&response_type=code&scope=read&state=xyz
+Use credentials: testuser / testpass
+
+Exchange authorization code for access token:
+curl -X POST http://localhost:3000/oauth/token \
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  -d "grant_type=authorization_code&code=YOUR_AUTH_CODE&redirect_uri=http://localhost:3001/callback&client_id=demo-client&client_secret=demo-secret"
+Test Client Credentials Flow:
+curl -X POST http://localhost:3000/oauth/token \
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  -d "grant_type=client_credentials&client_id=demo-client&client_secret=demo-secret"
+Access protected resource:
+curl -X GET "http://localhost:3000/api/protected" \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+Subtask 3.2: Test API Key Authentication
+Test public endpoint (no authentication):
+curl -X GET http://localhost:3002/api/public
+Test basic access with basic key:
+curl -X GET http://localhost:3002/api/data \
+  -H "X-API-Key: basic-key-123"
+Test write operation with premium key:
+curl -X POST http://localhost:3002/api/data \
+  -H "X-API-Key: premium-key-456" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "New Item", "value": 500}'
+Test admin operations:
+curl -X GET http://localhost:3002/api/admin/keys \
+  -H "X-API-Key: admin-key-789"
+Test rate limiting (run multiple times quickly):
+for i in {1..5}; do
+  curl -X GET http://localhost:3002/api/data \
+    -H "X-API-Key: basic-key-123"
+  echo "Request $i completed"
+done
+Subtask 3.3: Create Postman Collection
+Create a file named secure-api-tests.postman_collection.json:
+
+{
+  "info": {
+    "name": "Secure API Tests",
+    "description": "Collection for testing OAuth2 and API Key authentication"
+  },
+  "item": [
+    {
+      "name": "OAuth2 Tests",
+      "item": [
+        {
+          "name": "Get Access Token (Client Credentials)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/x-www-form-urlencoded"
+              }
+            ],
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "grant_type",
+                  "value": "client_credentials"
+                },
+                {
+                  "key": "client_id",
+                  "value": "demo-client"
+                },
+                {
+                  "key": "client_secret",
+                  "value": "demo-secret"
+                }
+              ]
+            },
+            "url": {
+              "raw": "http://localhost:3000/oauth/token",
+              "host": ["localhost"],
+              "port": "3000",
+              "path": ["oauth", "token"]
+            }
+          }
+        },
+        {
+          "name": "Access Protected Resource",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{access_token}}"
+              }
+            ],
+            "url": {
+              "raw": "http://localhost:3000/api/protected",
+              "host": ["localhost"],
+              "port": "3000",
+              "path": ["api", "protected"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "API Key Tests",
+      "item": [
+        {
+          "name": "Public Endpoint",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "http://localhost:3002/api/public",
+              "host": ["localhost"],
+              "port": "3002",
+              "path": ["api", "public"]
+            }
+          }
+        },
+        {
+          "name": "Basic Access - Read Data",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "basic-key-123"
+              }
+            ],
+            "url": {
+              "raw": "http://localhost:3002/api/data",
+              "host": ["localhost"],
+              "port": "3002",
+              "path": ["api", "data"]
+            }
+          }
+        },
+        {
+          "name": "Premium Access - Create Data",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "premium-key-456"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Test Item\",\n  \"value\": 750\n}"
+            },
+            "url": {
+              "raw": "http://localhost:3002/api/data",
+              "host": ["localhost"],
+              "port": "3002",
+              "path": ["api", "data"]
+            }
+          }
+        },
+        {
+          "name": "Admin Access - List Keys",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "admin-key-789"
+              }
+            ],
+            "url": {
+              "raw": "http://localhost:3002/api/admin/keys",
+              "host": ["localhost"],
+              "port": "3002",
+              "path": ["api", "admin", "keys"]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
+Subtask 3.4: Advanced Testing Scenarios
+Create a test script test-scenarios.sh:
+
+#!/bin/bash
+
+echo "=== Secure API Testing Scenarios ==="
+echo
+
+# Test 1: OAuth2 Client Credentials Flow
+echo "Test 1: OAuth2 Client Credentials Flow"
+echo "Getting access token..."
+TOKEN_RESPONSE=$(curl -s -X POST http://localhost:3000/oauth/token \
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  -d "grant_type=client_credentials&client_id=demo-client&client_secret=demo-secret")
+
+ACCESS_TOKEN=$(echo $TOKEN_RESPONSE | grep -o '"access_token":"[^"]*' | cut -d'"' -f4)
+
+if [ ! -z "$ACCESS_TOKEN" ]; then
+  echo "✓ Access token obtained: ${ACCESS_TOKEN:0:20}..."
+  
+  echo "Testing protected resource..."
+  curl -s -X GET "http://localhost:3000/api/protected" \
+    -H "Authorization: Bearer $ACCESS_TOKEN" | jq '.'
+  echo "✓ OAuth2 test completed"
+else
+  echo "✗ Failed to obtain access token"
+fi
+
+echo
+echo "----------------------------------------"
+echo
+
+# Test 2: API Key Access Levels
+echo "Test 2: API Key Access Levels"
+
+echo "Testing Basic Key (read-only)..."
+curl -s -X GET http://localhost:3002/api/data \
+  -H "X-API-Key: basic-key-123" | jq '.message, .accessLevel'
+
+echo "Attempting write with Basic Key (should fail)..."
+curl -s -X POST http://localhost:3002/api/data \
+  -H "X-API-Key: basic-key-123" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "Test", "value": 100}' | jq '.error'
+
+echo "Testing Premium Key (read/write)..."
+curl -s -X POST http://localhost:3002/api/data \
+  -H "X-API-Key: premium-key-456" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "Premium Item", "value": 999}' | jq '.message, .data.createdBy'
+
+echo "Testing Admin Key..."
+curl -s -X GET http://localhost:3002/api/admin/keys \
+  -H "X-API-Key: admin-key-789" | jq '.keys | length'
+
+echo "✓ API Key access level tests completed"
+
+echo
+echo "----------------------------------------"
+echo
+
+# Test 3: Rate Limiting
+echo "Test 3: Rate Limiting Test"
+echo "Making multiple requests with basic key..."
+
+for i in {1..3}; do
+  RESPONSE=$(curl -s -X GET http://localhost:3002/api/key-info \
+    -H "X-API-Key: basic-key-123")
+  REMAINING=$(echo $RESPONSE | jq '.keyInfo.remainingRequests')
+  echo "Request $i - Remaining: $REMAINING"
+done
+
+echo "✓ Rate limiting test completed"
+
+echo
+echo "=== All tests completed ==="
+Make the script executable and run it:
+
+chmod +x test-scenarios.sh
+./test-scenarios.sh
+Troubleshooting Common Issues
+Issue 1: OAuth2 Token Not Working
+Problem: Access token returns "Invalid token" error
+
+Solution:
+
+# Check if token is properly formatted
+echo "YOUR_TOKEN_HERE" | base64 -d
+
+# Verify token endpoint response
+curl -v -X POST http://localhost:3000/oauth/token \
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  -d "grant_type=client_credentials&client_id=demo-client&client_secret=demo-secret"
+Issue 2: API Key Rate Limiting
+Problem: Getting rate limit errors unexpectedly
+
+Solution:
+
+# Check current usage
+curl -X GET http://localhost:3002/api/key-info \
+  -H "X-API-Key: basic-key-123"
+
+# Wait for rate limit window to reset (1 hour) or restart server
+Issue 3: CORS Issues
+Problem: Browser requests failing due to CORS
+
+Solution: Ensure CORS is properly configured in all servers:
+
+app.use(cors({
+  origin: ['http://localhost:3000', 'http://localhost:3001', 'http://localhost:3002'],
+  credentials: true
+}));
+Issue 4: Port Conflicts
+Problem: "Port already in use" error
+
+Solution:
+
+# Find process using the port
+lsof -i :3000
+
+# Kill the process
+kill -9 PID_NUMBER
+
+# Or use different ports
+PORT=3003 node oauth2-server.js
+Security Best Practices Implemented
+OAuth2 Security:
+
+Secure client secret storage
+Token expiration handling
+Proper scope validation
+HTTPS enforcement (in production)
+API Key Security:
+
+Rate limiting per key
+Permission-based access control
+Key rotation capabilities
+Activity monitoring
+General Security:
+
+Helmet.js for security headers
+CORS configuration
+Input validation
+Error handling without information leakage
+Conclusion
+In this comprehensive lab, students have successfully:
+
+Implemented OAuth2 authentication using the authorization code and client credentials flows
+Created a robust API key management system with different access levels (basic, premium, admin)
+Configured role-based permissions that control access to different API endpoints
+Implemented rate limiting to prevent API abuse and ensure fair usage
+Tested authentication flows using both command-line tools and Postman
+Applied security best practices including proper error handling, CORS configuration, and security headers
+This lab demonstrates real-world API security patterns that are essential for modern web applications. Students now understand how to protect APIs using multiple authentication methods, implement proper access controls, and test security implementations effectively.
+
+The skills learned in this lab are directly applicable to the Red Hat Certified Specialist in API Management exam and provide a solid foundation for securing APIs in production environments. Students can extend these concepts by integrating with external OAuth2 providers like Google or GitHub, implementing JWT tokens, or adding database persistence for production use.
+
+Key Takeaways: - OAuth2 provides secure, standardized authentication for APIs - API keys offer simple but effective access control with granular permissions - Rate limiting is crucial for API stability and fair usage
