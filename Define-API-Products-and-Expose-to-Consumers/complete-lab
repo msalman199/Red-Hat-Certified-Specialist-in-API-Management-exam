@@ -1,0 +1,700 @@
+Lab 16: Define API Products and Expose to Consumers
+Objectives
+By the end of this lab, you will be able to:
+
+Understand the concept of API products and their role in API management
+Create API products using OpenAPI definitions with open-source tools
+Configure routing for different HTTP methods and endpoints
+Set up usage metrics including call counts and data volume tracking
+Expose API methods to consumers through proper product configuration
+Implement rate limiting and quota management for API products
+Test API product functionality and monitor usage metrics
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of REST APIs and HTTP methods
+Familiarity with JSON and YAML formats
+Knowledge of OpenAPI/Swagger specifications
+Understanding of Linux command line operations
+Basic knowledge of Docker containers
+Familiarity with API management concepts
+Lab Environment Setup
+Ready-to-Use Cloud Machines: Al Nafi provides Linux-based cloud machines with all necessary tools pre-installed. Simply click Start Lab to begin - no need to build your own VM or install software.
+
+Your lab environment includes:
+
+Ubuntu 20.04 LTS with Docker installed
+Kong Gateway (open-source API gateway)
+Konga (Kong GUI management tool)
+PostgreSQL database for Kong
+Sample API services
+curl and other networking tools
+Task 1: Set Up the API Management Environment
+Subtask 1.1: Initialize Kong Gateway with Database
+First, let's set up Kong Gateway with PostgreSQL as the backend database.
+
+Create a Docker network for our services:
+docker network create kong-net
+Start PostgreSQL database container:
+docker run -d --name kong-database \
+  --network=kong-net \
+  -p 5432:5432 \
+  -e "POSTGRES_USER=kong" \
+  -e "POSTGRES_DB=kong" \
+  -e "POSTGRES_PASSWORD=kongpass" \
+  postgres:13
+Wait for database to be ready and run Kong migrations:
+# Wait for PostgreSQL to be ready
+sleep 30
+
+# Run Kong database migrations
+docker run --rm --network=kong-net \
+  -e "KONG_DATABASE=postgres" \
+  -e "KONG_PG_HOST=kong-database" \
+  -e "KONG_PG_USER=kong" \
+  -e "KONG_PG_PASSWORD=kongpass" \
+  kong:3.4 kong migrations bootstrap
+Subtask 1.2: Start Kong Gateway
+Launch Kong Gateway:
+docker run -d --name kong-gateway \
+  --network=kong-net \
+  -e "KONG_DATABASE=postgres" \
+  -e "KONG_PG_HOST=kong-database" \
+  -e "KONG_PG_USER=kong" \
+  -e "KONG_PG_PASSWORD=kongpass" \
+  -e "KONG_PROXY_ACCESS_LOG=/dev/stdout" \
+  -e "KONG_ADMIN_ACCESS_LOG=/dev/stdout" \
+  -e "KONG_PROXY_ERROR_LOG=/dev/stderr" \
+  -e "KONG_ADMIN_ERROR_LOG=/dev/stderr" \
+  -e "KONG_ADMIN_LISTEN=0.0.0.0:8001" \
+  -e "KONG_ADMIN_GUI_URL=http://localhost:8002" \
+  -p 8000:8000 \
+  -p 8443:8443 \
+  -p 8001:8001 \
+  -p 8444:8444 \
+  kong:3.4
+Verify Kong is running:
+curl -i http://localhost:8001/
+You should see a JSON response with Kong's configuration information.
+
+Subtask 1.3: Set Up Konga Management Interface
+Start Konga GUI:
+docker run -d --name konga \
+  --network=kong-net \
+  -p 1337:1337 \
+  -e "NODE_ENV=production" \
+  pantsel/konga
+Access Konga interface:
+Open your browser and navigate to http://localhost:1337
+Create an admin account when prompted
+Add Kong connection: http://kong-gateway:8001
+Task 2: Create Sample Backend APIs
+Subtask 2.1: Deploy Sample Services
+We'll create sample backend services to demonstrate API product functionality.
+
+Create a simple user management API:
+# Create user service
+docker run -d --name user-service \
+  --network=kong-net \
+  -p 3001:3000 \
+  -e "SERVICE_NAME=user-service" \
+  kennethreitz/httpbin
+Create a product catalog API:
+# Create product service
+docker run -d --name product-service \
+  --network=kong-net \
+  -p 3002:3000 \
+  -e "SERVICE_NAME=product-service" \
+  kennethreitz/httpbin
+Create an order management API:
+# Create order service
+docker run -d --name order-service \
+  --network=kong-net \
+  -p 3003:3000 \
+  -e "SERVICE_NAME=order-service" \
+  kennethreitz/httpbin
+Subtask 2.2: Register Services in Kong
+Register the User Service:
+curl -i -X POST http://localhost:8001/services/ \
+  --data "name=user-service" \
+  --data "url=http://user-service:3000"
+Register the Product Service:
+curl -i -X POST http://localhost:8001/services/ \
+  --data "name=product-service" \
+  --data "url=http://product-service:3000"
+Register the Order Service:
+curl -i -X POST http://localhost:8001/services/ \
+  --data "name=order-service" \
+  --data "url=http://order-service:3000"
+Task 3: Create OpenAPI Definitions for API Products
+Subtask 3.1: Create OpenAPI Specification Files
+Create directory for API specifications:
+mkdir -p ~/api-specs
+cd ~/api-specs
+Create User API OpenAPI specification:
+cat > user-api.yaml << 'EOF'
+openapi: 3.0.3
+info:
+  title: User Management API
+  description: API for managing user accounts and profiles
+  version: 1.0.0
+  contact:
+    name: API Support
+    email: support@example.com
+servers:
+  - url: http://localhost:8000/users
+    description: Production server
+paths:
+  /profile:
+    get:
+      summary: Get user profile
+      description: Retrieve user profile information
+      operationId: getUserProfile
+      tags:
+        - Users
+      responses:
+        '200':
+          description: User profile retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: integer
+                  username:
+                    type: string
+                  email:
+                    type: string
+    put:
+      summary: Update user profile
+      description: Update user profile information
+      operationId: updateUserProfile
+      tags:
+        - Users
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                username:
+                  type: string
+                email:
+                  type: string
+      responses:
+        '200':
+          description: Profile updated successfully
+  /settings:
+    get:
+      summary: Get user settings
+      description: Retrieve user account settings
+      operationId: getUserSettings
+      tags:
+        - Settings
+      responses:
+        '200':
+          description: Settings retrieved successfully
+    post:
+      summary: Update user settings
+      description: Update user account settings
+      operationId: updateUserSettings
+      tags:
+        - Settings
+      responses:
+        '200':
+          description: Settings updated successfully
+EOF
+Create Product API OpenAPI specification:
+cat > product-api.yaml << 'EOF'
+openapi: 3.0.3
+info:
+  title: Product Catalog API
+  description: API for managing product catalog and inventory
+  version: 1.0.0
+servers:
+  - url: http://localhost:8000/products
+    description: Production server
+paths:
+  /catalog:
+    get:
+      summary: Get product catalog
+      description: Retrieve list of available products
+      operationId: getProductCatalog
+      tags:
+        - Catalog
+      parameters:
+        - name: category
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 10
+      responses:
+        '200':
+          description: Product catalog retrieved successfully
+  /catalog/{productId}:
+    get:
+      summary: Get product details
+      description: Retrieve detailed information about a specific product
+      operationId: getProductDetails
+      tags:
+        - Catalog
+      parameters:
+        - name: productId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Product details retrieved successfully
+        '404':
+          description: Product not found
+  /inventory:
+    get:
+      summary: Get inventory status
+      description: Retrieve current inventory levels
+      operationId: getInventoryStatus
+      tags:
+        - Inventory
+      responses:
+        '200':
+          description: Inventory status retrieved successfully
+EOF
+Subtask 3.2: Create Routes for API Products
+Create routes for User API:
+# Route for user profile operations
+curl -i -X POST http://localhost:8001/services/user-service/routes \
+  --data "name=user-profile-route" \
+  --data "paths[]=/users/profile" \
+  --data "methods[]=GET" \
+  --data "methods[]=PUT"
+
+# Route for user settings operations
+curl -i -X POST http://localhost:8001/services/user-service/routes \
+  --data "name=user-settings-route" \
+  --data "paths[]=/users/settings" \
+  --data "methods[]=GET" \
+  --data "methods[]=POST"
+Create routes for Product API:
+# Route for product catalog
+curl -i -X POST http://localhost:8001/services/product-service/routes \
+  --data "name=product-catalog-route" \
+  --data "paths[]=/products/catalog" \
+  --data "methods[]=GET"
+
+# Route for specific product details
+curl -i -X POST http://localhost:8001/services/product-service/routes \
+  --data "name=product-details-route" \
+  --data "paths[]=/products/catalog/.*" \
+  --data "methods[]=GET"
+
+# Route for inventory
+curl -i -X POST http://localhost:8001/services/product-service/routes \
+  --data "name=product-inventory-route" \
+  --data "paths[]=/products/inventory" \
+  --data "methods[]=GET"
+Create routes for Order API:
+# Route for order operations
+curl -i -X POST http://localhost:8001/services/order-service/routes \
+  --data "name=order-management-route" \
+  --data "paths[]=/orders" \
+  --data "methods[]=GET" \
+  --data "methods[]=POST" \
+  --data "methods[]=PUT" \
+  --data "methods[]=DELETE"
+Task 4: Configure Usage Metrics and Rate Limiting
+Subtask 4.1: Install Rate Limiting Plugin
+Enable rate limiting for User API routes:
+# Get the route ID for user profile
+USER_PROFILE_ROUTE_ID=$(curl -s http://localhost:8001/routes | jq -r '.data[] | select(.name=="user-profile-route") | .id')
+
+# Apply rate limiting to user profile route
+curl -i -X POST http://localhost:8001/routes/$USER_PROFILE_ROUTE_ID/plugins \
+  --data "name=rate-limiting" \
+  --data "config.minute=100" \
+  --data "config.hour=1000" \
+  --data "config.day=10000" \
+  --data "config.policy=local"
+Enable rate limiting for Product API routes:
+# Get the route ID for product catalog
+PRODUCT_CATALOG_ROUTE_ID=$(curl -s http://localhost:8001/routes | jq -r '.data[] | select(.name=="product-catalog-route") | .id')
+
+# Apply rate limiting to product catalog route
+curl -i -X POST http://localhost:8001/routes/$PRODUCT_CATALOG_ROUTE_ID/plugins \
+  --data "name=rate-limiting" \
+  --data "config.minute=200" \
+  --data "config.hour=2000" \
+  --data "config.day=20000" \
+  --data "config.policy=local"
+Subtask 4.2: Configure Request Size Limiting
+Add request size limiting for APIs that accept data:
+# Get the route ID for user settings
+USER_SETTINGS_ROUTE_ID=$(curl -s http://localhost:8001/routes | jq -r '.data[] | select(.name=="user-settings-route") | .id')
+
+# Apply request size limiting
+curl -i -X POST http://localhost:8001/routes/$USER_SETTINGS_ROUTE_ID/plugins \
+  --data "name=request-size-limiting" \
+  --data "config.allowed_payload_size=1024"
+Subtask 4.3: Enable Response Transformer for Metrics
+Add response transformer to include usage headers:
+# Add response transformer to user profile route
+curl -i -X POST http://localhost:8001/routes/$USER_PROFILE_ROUTE_ID/plugins \
+  --data "name=response-transformer" \
+  --data "config.add.headers=X-API-Product:User-Management" \
+  --data "config.add.headers=X-Rate-Limit-Remaining:\$(X-RateLimit-Remaining-Minute)"
+Task 5: Create API Products and Consumer Management
+Subtask 5.1: Create API Consumers
+Create consumer for Basic tier:
+curl -i -X POST http://localhost:8001/consumers/ \
+  --data "username=basic-consumer" \
+  --data "custom_id=basic-001"
+Create consumer for Premium tier:
+curl -i -X POST http://localhost:8001/consumers/ \
+  --data "username=premium-consumer" \
+  --data "custom_id=premium-001"
+Create consumer for Enterprise tier:
+curl -i -X POST http://localhost:8001/consumers/ \
+  --data "username=enterprise-consumer" \
+  --data "custom_id=enterprise-001"
+Subtask 5.2: Configure API Keys for Consumers
+Generate API keys for each consumer:
+# API key for basic consumer
+curl -i -X POST http://localhost:8001/consumers/basic-consumer/key-auth \
+  --data "key=basic-api-key-12345"
+
+# API key for premium consumer
+curl -i -X POST http://localhost:8001/consumers/premium-consumer/key-auth \
+  --data "key=premium-api-key-67890"
+
+# API key for enterprise consumer
+curl -i -X POST http://localhost:8001/consumers/enterprise-consumer/key-auth \
+  --data "key=enterprise-api-key-abcdef"
+Subtask 5.3: Enable Key Authentication
+Enable key authentication on all routes:
+# Enable key auth on user profile route
+curl -i -X POST http://localhost:8001/routes/$USER_PROFILE_ROUTE_ID/plugins \
+  --data "name=key-auth"
+
+# Enable key auth on user settings route
+curl -i -X POST http://localhost:8001/routes/$USER_SETTINGS_ROUTE_ID/plugins \
+  --data "name=key-auth"
+
+# Enable key auth on product catalog route
+curl -i -X POST http://localhost:8001/routes/$PRODUCT_CATALOG_ROUTE_ID/plugins \
+  --data "name=key-auth"
+Task 6: Configure Different API Product Tiers
+Subtask 6.1: Create ACL Groups for Product Tiers
+Create ACL groups:
+# Add basic consumer to basic group
+curl -i -X POST http://localhost:8001/consumers/basic-consumer/acls \
+  --data "group=basic-tier"
+
+# Add premium consumer to premium group
+curl -i -X POST http://localhost:8001/consumers/premium-consumer/acls \
+  --data "group=premium-tier"
+
+# Add enterprise consumer to enterprise group
+curl -i -X POST http://localhost:8001/consumers/enterprise-consumer/acls \
+  --data "group=enterprise-tier"
+Subtask 6.2: Configure Tier-Specific Rate Limits
+Create different rate limits for different tiers:
+# Create a service for tier-specific routing
+curl -i -X POST http://localhost:8001/services/ \
+  --data "name=tiered-user-service" \
+  --data "url=http://user-service:3000"
+
+# Create route for basic tier
+curl -i -X POST http://localhost:8001/services/tiered-user-service/routes \
+  --data "name=basic-tier-route" \
+  --data "paths[]=/api/v1/basic/users" \
+  --data "methods[]=GET"
+
+# Create route for premium tier
+curl -i -X POST http://localhost:8001/services/tiered-user-service/routes \
+  --data "name=premium-tier-route" \
+  --data "paths[]=/api/v1/premium/users" \
+  --data "methods[]=GET" \
+  --data "methods[]=POST"
+
+# Create route for enterprise tier
+curl -i -X POST http://localhost:8001/services/tiered-user-service/routes \
+  --data "name=enterprise-tier-route" \
+  --data "paths[]=/api/v1/enterprise/users" \
+  --data "methods[]=GET" \
+  --data "methods[]=POST" \
+  --data "methods[]=PUT" \
+  --data "methods[]=DELETE"
+Apply tier-specific configurations:
+# Get route IDs
+BASIC_ROUTE_ID=$(curl -s http://localhost:8001/routes | jq -r '.data[] | select(.name=="basic-tier-route") | .id')
+PREMIUM_ROUTE_ID=$(curl -s http://localhost:8001/routes | jq -r '.data[] | select(.name=="premium-tier-route") | .id')
+ENTERPRISE_ROUTE_ID=$(curl -s http://localhost:8001/routes | jq -r '.data[] | select(.name=="enterprise-tier-route") | .id')
+
+# Basic tier: 50 requests per minute
+curl -i -X POST http://localhost:8001/routes/$BASIC_ROUTE_ID/plugins \
+  --data "name=rate-limiting" \
+  --data "config.minute=50" \
+  --data "config.hour=500" \
+  --data "config.policy=local"
+
+# Premium tier: 200 requests per minute
+curl -i -X POST http://localhost:8001/routes/$PREMIUM_ROUTE_ID/plugins \
+  --data "name=rate-limiting" \
+  --data "config.minute=200" \
+  --data "config.hour=2000" \
+  --data "config.policy=local"
+
+# Enterprise tier: 1000 requests per minute
+curl -i -X POST http://localhost:8001/routes/$ENTERPRISE_ROUTE_ID/plugins \
+  --data "name=rate-limiting" \
+  --data "config.minute=1000" \
+  --data "config.hour=10000" \
+  --data "config.policy=local"
+Subtask 6.3: Configure ACL Access Control
+Enable ACL plugin for tier-based access:
+# Enable ACL on basic tier route
+curl -i -X POST http://localhost:8001/routes/$BASIC_ROUTE_ID/plugins \
+  --data "name=acl" \
+  --data "config.allow=basic-tier,premium-tier,enterprise-tier"
+
+# Enable ACL on premium tier route
+curl -i -X POST http://localhost:8001/routes/$PREMIUM_ROUTE_ID/plugins \
+  --data "name=acl" \
+  --data "config.allow=premium-tier,enterprise-tier"
+
+# Enable ACL on enterprise tier route
+curl -i -X POST http://localhost:8001/routes/$ENTERPRISE_ROUTE_ID/plugins \
+  --data "name=acl" \
+  --data "config.allow=enterprise-tier"
+Enable key authentication on tier routes:
+# Enable key auth on all tier routes
+curl -i -X POST http://localhost:8001/routes/$BASIC_ROUTE_ID/plugins \
+  --data "name=key-auth"
+
+curl -i -X POST http://localhost:8001/routes/$PREMIUM_ROUTE_ID/plugins \
+  --data "name=key-auth"
+
+curl -i -X POST http://localhost:8001/routes/$ENTERPRISE_ROUTE_ID/plugins \
+  --data "name=key-auth"
+Task 7: Test API Products and Monitor Usage
+Subtask 7.1: Test Basic Tier Access
+Test basic tier consumer access:
+# Test basic tier access (should work)
+curl -i -H "apikey: basic-api-key-12345" \
+  http://localhost:8000/api/v1/basic/users/get
+
+# Test premium tier access (should be denied)
+curl -i -H "apikey: basic-api-key-12345" \
+  http://localhost:8000/api/v1/premium/users/get
+
+# Test enterprise tier access (should be denied)
+curl -i -H "apikey: basic-api-key-12345" \
+  http://localhost:8000/api/v1/enterprise/users/get
+Subtask 7.2: Test Premium Tier Access
+Test premium tier consumer access:
+# Test basic tier access (should work)
+curl -i -H "apikey: premium-api-key-67890" \
+  http://localhost:8000/api/v1/basic/users/get
+
+# Test premium tier access (should work)
+curl -i -H "apikey: premium-api-key-67890" \
+  http://localhost:8000/api/v1/premium/users/get
+
+# Test enterprise tier access (should be denied)
+curl -i -H "apikey: premium-api-key-67890" \
+  http://localhost:8000/api/v1/enterprise/users/get
+Subtask 7.3: Test Enterprise Tier Access
+Test enterprise tier consumer access:
+# Test all tier access (should work for all)
+curl -i -H "apikey: enterprise-api-key-abcdef" \
+  http://localhost:8000/api/v1/basic/users/get
+
+curl -i -H "apikey: enterprise-api-key-abcdef" \
+  http://localhost:8000/api/v1/premium/users/get
+
+curl -i -H "apikey: enterprise-api-key-abcdef" \
+  http://localhost:8000/api/v1/enterprise/users/get
+Subtask 7.4: Test Rate Limiting
+Test rate limiting by making multiple requests:
+# Create a script to test rate limiting
+cat > test_rate_limit.sh << 'EOF'
+#!/bin/bash
+
+echo "Testing rate limiting for basic tier (50 requests/minute)..."
+for i in {1..60}; do
+  response=$(curl -s -w "%{http_code}" -H "apikey: basic-api-key-12345" \
+    http://localhost:8000/api/v1/basic/users/get)
+  echo "Request $i: HTTP $response"
+  if [[ "$response" == *"429"* ]]; then
+    echo "Rate limit reached at request $i"
+    break
+  fi
+  sleep 1
+done
+EOF
+
+chmod +x test_rate_limit.sh
+./test_rate_limit.sh
+Task 8: Monitor API Usage and Metrics
+Subtask 8.1: Enable Prometheus Plugin for Metrics
+Install Prometheus plugin for metrics collection:
+# Enable Prometheus plugin globally
+curl -i -X POST http://localhost:8001/plugins/ \
+  --data "name=prometheus"
+Access metrics endpoint:
+# View Prometheus metrics
+curl http://localhost:8001/metrics
+Subtask 8.2: Create Usage Monitoring Script
+Create a monitoring script:
+cat > monitor_api_usage.sh << 'EOF'
+#!/bin/bash
+
+echo "=== API Usage Monitoring ==="
+echo "Timestamp: $(date)"
+echo
+
+# Get consumer information
+echo "=== Consumers ==="
+curl -s http://localhost:8001/consumers | jq -r '.data[] | "Consumer: \(.username) (ID: \(.id))"'
+echo
+
+# Get plugin information
+echo "=== Active Plugins ==="
+curl -s http://localhost:8001/plugins | jq -r '.data[] | "Plugin: \(.name) on \(.service.name // .route.name // "global")"'
+echo
+
+# Get rate limiting status
+echo "=== Rate Limiting Status ==="
+curl -s http://localhost:8001/status | jq '.'
+echo
+
+# Get basic metrics from Prometheus endpoint
+echo "=== Request Metrics ==="
+curl -s http://localhost:8001/metrics | grep -E "(kong_http_requests_total|kong_bandwidth)"
+EOF
+
+chmod +x monitor_api_usage.sh
+./monitor_api_usage.sh
+Subtask 8.3: Create API Product Documentation
+Generate API product documentation:
+cat > api_products_documentation.md << 'EOF'
+# API Products Documentation
+
+## Available API Products
+
+### 1. User Management API Product
+- **Base URL**: `http://localhost:8000/users`
+- **Available Endpoints**:
+  - `GET /users/profile` - Get user profile
+  - `PUT /users/profile` - Update user profile
+  - `GET /users/settings` - Get user settings
+  - `POST /users/settings` - Update user settings
+
+### 2. Product Catalog API Product
+- **Base URL**: `http://localhost:8000/products`
+- **Available Endpoints**:
+  - `GET /products/catalog` - Get product catalog
+  - `GET /products/catalog/{productId}` - Get product details
+  - `GET /products/inventory` - Get inventory status
+
+### 3. Tiered Access API Product
+- **Base URL**: `http://localhost:8000/api/v1`
+- **Tiers Available**:
+  - **Basic Tier**: `/api/v1/basic/*` (50 req/min)
+  - **Premium Tier**: `/api/v1/premium/*` (200 req/min)
+  - **Enterprise Tier**: `/api/v1/enterprise/*` (1000 req/min)
+
+## Authentication
+All API products require API key authentication using the `apikey` header.
+
+## Rate Limits
+- Basic Tier: 50 requests/minute, 500 requests/hour
+- Premium Tier: 200 requests/minute, 2000 requests/hour
+- Enterprise Tier: 1000 requests/minute, 10000 requests/hour
+
+## Usage Monitoring
+Metrics are available at: `http://localhost:8001/metrics`
+EOF
+
+echo "API Products documentation created: api_products_documentation.md"
+Troubleshooting Common Issues
+Issue 1: Kong Gateway Not Starting
+Problem: Kong fails to start or connect to database.
+
+Solution:
+
+# Check if PostgreSQL is running
+docker ps | grep kong-database
+
+# Check Kong logs
+docker logs kong-gateway
+
+# Restart Kong if needed
+docker restart kong-gateway
+Issue 2: Routes Not Working
+Problem: API calls return 404 errors.
+
+Solution:
+
+# Verify routes are created
+curl -s http://localhost:8001/routes | jq '.data[].name'
+
+# Check route configuration
+curl -s http://localhost:8001/routes | jq '.data[] | {name: .name, paths: .paths, methods: .methods}'
+Issue 3: Rate Limiting Not Working
+Problem: Rate limiting plugin not enforcing limits.
+
+Solution:
+
+# Check if rate limiting plugin is enabled
+curl -s http://localhost:8001/plugins | jq '.data[] | select(.name=="rate-limiting")'
+
+# Verify plugin configuration
+curl -s http://localhost:8001/plugins | jq '.data[] | select(.name=="rate-limiting") | .config'
+Issue 4: Authentication Issues
+Problem: API key authentication failing.
+
+Solution:
+
+# Verify consumer exists
+curl -s http://localhost:8001/consumers | jq '.data[].username'
+
+# Check API keys
+curl -s http://localhost:8001/consumers/basic-consumer/key-auth
+
+# Verify key-auth plugin is enabled
+curl -s http://localhost:8001/plugins | jq '.data[] | select(.name=="key-auth")'
+Conclusion
+In this comprehensive lab, you have successfully:
+
+Set up a complete API management environment using Kong Gateway, PostgreSQL, and Konga management interface
+Created multiple API products with different functionalities including user management, product catalog, and order management
+Implemented OpenAPI specifications to define API structure and documentation
+Configured routing and method-specific access for different API endpoints
+Set up usage metrics and monitoring including rate limiting, request size limiting, and Prometheus metrics
+Created tiered API products with different access levels (Basic, Premium, Enterprise)
+Implemented consumer management with API key authentication and ACL-based access control
+Tested API functionality and verified rate limiting and access control mechanisms
+Established monitoring and documentation for ongoing API product management
+Key Takeaways
+API Products are logical groupings of API endpoints that can be packaged and offered to different consumer segments
+Rate limiting and quotas are essential for managing API usage and ensuring fair access across consumers
+Tiered access models allow for different service levels and pricing strategies
+Proper authentication and authorization are crucial for API security and access control
+Monitoring and metrics provide insights into API usage patterns and performance
+OpenAPI specifications serve as both documentation and configuration for API products
+Real-World Applications
+This lab demonstrates concepts directly applicable to:
+
+Enterprise API management for internal and external API consumers
+SaaS platform development with tiered service offerings
+Microservices architecture with centralized API gateway management
+API monetization strategies through usage-based pricing models
+Developer portal creation for API consumer onboarding
+The skills learned in this lab are essential for the Red Hat Certified Specialist in API Management exam and provide practical experience with open-source API management tools that are widely used in enterprise environments.

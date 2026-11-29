@@ -1,0 +1,57 @@
+openapi: 3.0.3
+info:
+  title: Product Catalog API
+  description: API for managing product catalog and inventory
+  version: 1.0.0
+servers:
+  - url: http://localhost:8000/products
+    description: Production server
+paths:
+  /catalog:
+    get:
+      summary: Get product catalog
+      description: Retrieve list of available products
+      operationId: getProductCatalog
+      tags:
+        - Catalog
+      parameters:
+        - name: category
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 10
+      responses:
+        '200':
+          description: Product catalog retrieved successfully
+  /catalog/{productId}:
+    get:
+      summary: Get product details
+      description: Retrieve detailed information about a specific product
+      operationId: getProductDetails
+      tags:
+        - Catalog
+      parameters:
+        - name: productId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Product details retrieved successfully
+        '404':
+          description: Product not found
+  /inventory:
+    get:
+      summary: Get inventory status
+      description: Retrieve current inventory levels
+      operationId: getInventoryStatus
+      tags:
+        - Inventory
+      responses:
+        '200':
+          description: Inventory status retrieved successfully

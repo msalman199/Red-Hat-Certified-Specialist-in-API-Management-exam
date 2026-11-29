@@ -1,0 +1,72 @@
+openapi: 3.0.3
+info:
+  title: User Management API
+  description: API for managing user accounts and profiles
+  version: 1.0.0
+  contact:
+    name: API Support
+    email: support@example.com
+servers:
+  - url: http://localhost:8000/users
+    description: Production server
+paths:
+  /profile:
+    get:
+      summary: Get user profile
+      description: Retrieve user profile information
+      operationId: getUserProfile
+      tags:
+        - Users
+      responses:
+        '200':
+          description: User profile retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: integer
+                  username:
+                    type: string
+                  email:
+                    type: string
+    put:
+      summary: Update user profile
+      description: Update user profile information
+      operationId: updateUserProfile
+      tags:
+        - Users
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                username:
+                  type: string
+                email:
+                  type: string
+      responses:
+        '200':
+          description: Profile updated successfully
+  /settings:
+    get:
+      summary: Get user settings
+      description: Retrieve user account settings
+      operationId: getUserSettings
+      tags:
+        - Settings
+      responses:
+        '200':
+          description: Settings retrieved successfully
+    post:
+      summary: Update user settings
+      description: Update user account settings
+      operationId: updateUserSettings
+      tags:
+        - Settings
+      responses:
+        '200':
+          description: Settings updated successfully
