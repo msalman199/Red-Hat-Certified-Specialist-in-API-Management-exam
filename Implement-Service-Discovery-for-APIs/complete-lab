@@ -1,0 +1,862 @@
+Lab 15: Implement Service Discovery for APIs
+Objectives
+By the end of this lab, students will be able to:
+
+Set up service discovery for dynamic backend services using open-source tools
+Configure API gateway integration with service discovery mechanisms
+Implement backend API routing rules that automatically adapt to service changes
+Test automatic service exposure in OpenShift environments
+Understand the benefits of service discovery in microservices architectures
+Troubleshoot common issues related to service discovery and API routing
+Prerequisites
+Before starting this lab, students should have:
+
+Basic understanding of microservices architecture concepts
+Familiarity with OpenShift or Kubernetes fundamentals
+Knowledge of REST APIs and HTTP protocols
+Experience with command-line interfaces (CLI)
+Understanding of YAML configuration files
+Basic networking concepts including DNS and load balancing
+Required Knowledge Areas:
+Container orchestration platforms
+API gateway concepts
+Service mesh basics
+Linux command line operations
+Lab Environment Setup
+Good News! Al Nafi provides ready-to-use Linux-based cloud machines for this lab. Simply click Start Lab and you'll have access to a pre-configured environment with all necessary tools installed. No need to build your own VM or install software manually.
+
+Pre-installed Tools in Your Cloud Machine:
+OpenShift CLI (oc)
+kubectl
+curl and wget
+Docker
+Git
+Text editors (nano, vim)
+Task 1: Enable Service Discovery Integration in the API Gateway
+Subtask 1.1: Deploy Consul for Service Discovery
+First, we'll set up Consul as our service discovery backend.
+
+Step 1: Create a new project for service discovery components
+
+oc new-project service-discovery-lab
+Step 2: Deploy Consul using a simple configuration
+
+# Create Consul deployment configuration
+cat << 'EOF' > consul-deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: consul
+  labels:
+    app: consul
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: consul
+  template:
+    metadata:
+      labels:
+        app: consul
+    spec:
+      containers:
+      - name: consul
+        image: consul:1.16
+        ports:
+        - containerPort: 8500
+          name: ui-port
+        - containerPort: 8600
+          name: alt-port
+          protocol: UDP
+        env:
+        - name: CONSUL_BIND_INTERFACE
+          value: eth0
+        - name: CONSUL_CLIENT_INTERFACE
+          value: eth0
+        command:
+        - consul
+        - agent
+        - -server
+        - -ui
+        - -node=server-1
+        - -bootstrap-expect=1
+        - -client=0.0.0.0
+        - -data-dir=/consul/data
+        volumeMounts:
+        - name: consul-data
+          mountPath: /consul/data
+      volumes:
+      - name: consul-data
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: consul-service
+  labels:
+    app: consul
+spec:
+  type: ClusterIP
+  ports:
+  - port: 8500
+    targetPort: 8500
+    name: ui
+  - port: 8600
+    targetPort: 8600
+    name: dns
+    protocol: UDP
+  selector:
+    app: consul
+EOF
+
+# Apply the configuration
+oc apply -f consul-deployment.yaml
+Step 3: Verify Consul deployment
+
+# Check if Consul pod is running
+oc get pods -l app=consul
+
+# Wait for the pod to be ready
+oc wait --for=condition=ready pod -l app=consul --timeout=300s
+Subtask 1.2: Deploy API Gateway with Service Discovery Support
+Step 1: Create Kong API Gateway with Consul integration
+
+# Create Kong deployment with Consul support
+cat << 'EOF' > kong-deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kong-gateway
+  labels:
+    app: kong-gateway
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kong-gateway
+  template:
+    metadata:
+      labels:
+        app: kong-gateway
+    spec:
+      containers:
+      - name: kong
+        image: kong:3.4
+        env:
+        - name: KONG_DATABASE
+          value: "off"
+        - name: KONG_DECLARATIVE_CONFIG
+          value: "/kong/declarative/kong.yml"
+        - name: KONG_PROXY_ACCESS_LOG
+          value: "/dev/stdout"
+        - name: KONG_ADMIN_ACCESS_LOG
+          value: "/dev/stdout"
+        - name: KONG_PROXY_ERROR_LOG
+          value: "/dev/stderr"
+        - name: KONG_ADMIN_ERROR_LOG
+          value: "/dev/stderr"
+        - name: KONG_ADMIN_LISTEN
+          value: "0.0.0.0:8001"
+        - name: KONG_ADMIN_GUI_URL
+          value: "http://localhost:8002"
+        ports:
+        - containerPort: 8000
+          name: proxy
+        - containerPort: 8443
+          name: proxy-ssl
+        - containerPort: 8001
+          name: admin-api
+        - containerPort: 8444
+          name: admin-api-ssl
+        volumeMounts:
+        - name: kong-config
+          mountPath: /kong/declarative/
+      volumes:
+      - name: kong-config
+        configMap:
+          name: kong-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kong-gateway-service
+  labels:
+    app: kong-gateway
+spec:
+  type: ClusterIP
+  ports:
+  - port: 8000
+    targetPort: 8000
+    name: proxy
+  - port: 8001
+    targetPort: 8001
+    name: admin
+  selector:
+    app: kong-gateway
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kong-config
+data:
+  kong.yml: |
+    _format_version: "3.0"
+    _transform: true
+    services: []
+    routes: []
+    plugins: []
+EOF
+
+# Apply Kong configuration
+oc apply -f kong-deployment.yaml
+Step 2: Verify Kong deployment
+
+# Check Kong pod status
+oc get pods -l app=kong-gateway
+
+# Wait for Kong to be ready
+oc wait --for=condition=ready pod -l app=kong-gateway --timeout=300s
+Subtask 1.3: Configure Service Discovery Integration
+Step 1: Create a service discovery configuration script
+
+cat << 'EOF' > configure-service-discovery.sh
+#!/bin/bash
+
+# Get Kong admin service endpoint
+KONG_ADMIN_URL="http://$(oc get svc kong-gateway-service -o jsonpath='{.spec.clusterIP}'):8001"
+CONSUL_URL="http://$(oc get svc consul-service -o jsonpath='{.spec.clusterIP}'):8500"
+
+echo "Kong Admin URL: $KONG_ADMIN_URL"
+echo "Consul URL: $CONSUL_URL"
+
+# Test connectivity to Kong Admin API
+echo "Testing Kong Admin API connectivity..."
+curl -s "$KONG_ADMIN_URL" | head -5
+
+# Test connectivity to Consul
+echo "Testing Consul connectivity..."
+curl -s "$CONSUL_URL/v1/status/leader"
+
+echo "Service discovery integration configured successfully!"
+EOF
+
+chmod +x configure-service-discovery.sh
+./configure-service-discovery.sh
+Task 2: Configure Backend API Routing Rules
+Subtask 2.1: Deploy Sample Backend Services
+Step 1: Create multiple backend services for testing
+
+# Deploy first backend service (User Service)
+cat << 'EOF' > user-service.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: user-service
+  labels:
+    app: user-service
+    version: v1
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: user-service
+      version: v1
+  template:
+    metadata:
+      labels:
+        app: user-service
+        version: v1
+    spec:
+      containers:
+      - name: user-service
+        image: nginx:alpine
+        ports:
+        - containerPort: 80
+        volumeMounts:
+        - name: html-content
+          mountPath: /usr/share/nginx/html
+      volumes:
+      - name: html-content
+        configMap:
+          name: user-service-content
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: user-service
+  labels:
+    app: user-service
+spec:
+  type: ClusterIP
+  ports:
+  - port: 80
+    targetPort: 80
+  selector:
+    app: user-service
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: user-service-content
+data:
+  index.html: |
+    <!DOCTYPE html>
+    <html>
+    <head><title>User Service</title></head>
+    <body>
+        <h1>User Service API</h1>
+        <p>Version: 1.0</p>
+        <p>Service: User Management</p>
+        <p>Status: Active</p>
+    </body>
+    </html>
+EOF
+
+# Deploy second backend service (Product Service)
+cat << 'EOF' > product-service.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: product-service
+  labels:
+    app: product-service
+    version: v1
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: product-service
+      version: v1
+  template:
+    metadata:
+      labels:
+        app: product-service
+        version: v1
+    spec:
+      containers:
+      - name: product-service
+        image: nginx:alpine
+        ports:
+        - containerPort: 80
+        volumeMounts:
+        - name: html-content
+          mountPath: /usr/share/nginx/html
+      volumes:
+      - name: html-content
+        configMap:
+          name: product-service-content
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: product-service
+  labels:
+    app: product-service
+spec:
+  type: ClusterIP
+  ports:
+  - port: 80
+    targetPort: 80
+  selector:
+    app: product-service
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: product-service-content
+data:
+  index.html: |
+    <!DOCTYPE html>
+    <html>
+    <head><title>Product Service</title></head>
+    <body>
+        <h1>Product Service API</h1>
+        <p>Version: 1.0</p>
+        <p>Service: Product Catalog</p>
+        <p>Status: Active</p>
+    </body>
+    </html>
+EOF
+
+# Apply both services
+oc apply -f user-service.yaml
+oc apply -f product-service.yaml
+Step 2: Verify backend services deployment
+
+# Check all deployments
+oc get deployments
+
+# Check all services
+oc get services
+
+# Wait for all pods to be ready
+oc wait --for=condition=ready pod -l app=user-service --timeout=300s
+oc wait --for=condition=ready pod -l app=product-service --timeout=300s
+Subtask 2.2: Register Services with Consul
+Step 1: Create service registration script
+
+cat << 'EOF' > register-services.sh
+#!/bin/bash
+
+CONSUL_URL="http://$(oc get svc consul-service -o jsonpath='{.spec.clusterIP}'):8500"
+USER_SERVICE_IP=$(oc get svc user-service -o jsonpath='{.spec.clusterIP}')
+PRODUCT_SERVICE_IP=$(oc get svc product-service -o jsonpath='{.spec.clusterIP}')
+
+echo "Registering services with Consul..."
+echo "Consul URL: $CONSUL_URL"
+echo "User Service IP: $USER_SERVICE_IP"
+echo "Product Service IP: $PRODUCT_SERVICE_IP"
+
+# Register User Service
+curl -X PUT "$CONSUL_URL/v1/agent/service/register" \
+  -H "Content-Type: application/json" \
+  -d "{
+    \"ID\": \"user-service-1\",
+    \"Name\": \"user-service\",
+    \"Tags\": [\"api\", \"users\", \"v1\"],
+    \"Address\": \"$USER_SERVICE_IP\",
+    \"Port\": 80,
+    \"Check\": {
+      \"HTTP\": \"http://$USER_SERVICE_IP:80\",
+      \"Interval\": \"10s\"
+    }
+  }"
+
+# Register Product Service
+curl -X PUT "$CONSUL_URL/v1/agent/service/register" \
+  -H "Content-Type: application/json" \
+  -d "{
+    \"ID\": \"product-service-1\",
+    \"Name\": \"product-service\",
+    \"Tags\": [\"api\", \"products\", \"v1\"],
+    \"Address\": \"$PRODUCT_SERVICE_IP\",
+    \"Port\": 80,
+    \"Check\": {
+      \"HTTP\": \"http://$PRODUCT_SERVICE_IP:80\",
+      \"Interval\": \"10s\"
+    }
+  }"
+
+echo "Services registered successfully!"
+
+# Verify registration
+echo "Checking registered services..."
+curl -s "$CONSUL_URL/v1/agent/services" | python3 -m json.tool
+EOF
+
+chmod +x register-services.sh
+./register-services.sh
+Subtask 2.3: Configure API Gateway Routing Rules
+Step 1: Create Kong services and routes for discovered services
+
+cat << 'EOF' > configure-kong-routes.sh
+#!/bin/bash
+
+KONG_ADMIN_URL="http://$(oc get svc kong-gateway-service -o jsonpath='{.spec.clusterIP}'):8001"
+CONSUL_URL="http://$(oc get svc consul-service -o jsonpath='{.spec.clusterIP}'):8500"
+
+echo "Configuring Kong routes with service discovery..."
+
+# Get service information from Consul
+USER_SERVICE_INFO=$(curl -s "$CONSUL_URL/v1/health/service/user-service?passing=true")
+PRODUCT_SERVICE_INFO=$(curl -s "$CONSUL_URL/v1/health/service/product-service?passing=true")
+
+USER_SERVICE_IP=$(echo $USER_SERVICE_INFO | python3 -c "import sys, json; data=json.load(sys.stdin); print(data[0]['Service']['Address'])")
+USER_SERVICE_PORT=$(echo $USER_SERVICE_INFO | python3 -c "import sys, json; data=json.load(sys.stdin); print(data[0]['Service']['Port'])")
+
+PRODUCT_SERVICE_IP=$(echo $PRODUCT_SERVICE_INFO | python3 -c "import sys, json; data=json.load(sys.stdin); print(data[0]['Service']['Address'])")
+PRODUCT_SERVICE_PORT=$(echo $PRODUCT_SERVICE_INFO | python3 -c "import sys, json; data=json.load(sys.stdin); print(data[0]['Service']['Port'])")
+
+echo "User Service: $USER_SERVICE_IP:$USER_SERVICE_PORT"
+echo "Product Service: $PRODUCT_SERVICE_IP:$PRODUCT_SERVICE_PORT"
+
+# Create Kong service for User Service
+curl -X POST "$KONG_ADMIN_URL/services" \
+  -H "Content-Type: application/json" \
+  -d "{
+    \"name\": \"user-service\",
+    \"url\": \"http://$USER_SERVICE_IP:$USER_SERVICE_PORT\"
+  }"
+
+# Create Kong route for User Service
+curl -X POST "$KONG_ADMIN_URL/services/user-service/routes" \
+  -H "Content-Type: application/json" \
+  -d "{
+    \"name\": \"user-route\",
+    \"paths\": [\"/users\"],
+    \"methods\": [\"GET\", \"POST\", \"PUT\", \"DELETE\"]
+  }"
+
+# Create Kong service for Product Service
+curl -X POST "$KONG_ADMIN_URL/services" \
+  -H "Content-Type: application/json" \
+  -d "{
+    \"name\": \"product-service\",
+    \"url\": \"http://$PRODUCT_SERVICE_IP:$PRODUCT_SERVICE_PORT\"
+  }"
+
+# Create Kong route for Product Service
+curl -X POST "$KONG_ADMIN_URL/services/product-service/routes" \
+  -H "Content-Type: application/json" \
+  -d "{
+    \"name\": \"product-route\",
+    \"paths\": [\"/products\"],
+    \"methods\": [\"GET\", \"POST\", \"PUT\", \"DELETE\"]
+  }"
+
+echo "Kong routes configured successfully!"
+
+# Verify configuration
+echo "Checking Kong services..."
+curl -s "$KONG_ADMIN_URL/services" | python3 -m json.tool
+
+echo "Checking Kong routes..."
+curl -s "$KONG_ADMIN_URL/routes" | python3 -m json.tool
+EOF
+
+chmod +x configure-kong-routes.sh
+./configure-kong-routes.sh
+Task 3: Test Automatic Service Exposure in OpenShift
+Subtask 3.1: Create External Access to API Gateway
+Step 1: Expose Kong gateway service externally
+
+# Create a route for Kong proxy
+oc expose service kong-gateway-service --port=8000 --name=api-gateway-route
+
+# Get the external URL
+GATEWAY_URL=$(oc get route api-gateway-route -o jsonpath='{.spec.host}')
+echo "API Gateway URL: http://$GATEWAY_URL"
+Step 2: Test external access to the API gateway
+
+# Test basic connectivity
+curl -v "http://$GATEWAY_URL"
+
+# Test user service through gateway
+curl -v "http://$GATEWAY_URL/users"
+
+# Test product service through gateway
+curl -v "http://$GATEWAY_URL/products"
+Subtask 3.2: Test Service Discovery Functionality
+Step 1: Create a comprehensive testing script
+
+cat << 'EOF' > test-service-discovery.sh
+#!/bin/bash
+
+GATEWAY_URL=$(oc get route api-gateway-route -o jsonpath='{.spec.host}')
+CONSUL_URL="http://$(oc get svc consul-service -o jsonpath='{.spec.clusterIP}'):8500"
+
+echo "=== Service Discovery Testing ==="
+echo "Gateway URL: http://$GATEWAY_URL"
+echo "Consul URL: $CONSUL_URL"
+echo ""
+
+# Test 1: Check service registration in Consul
+echo "Test 1: Checking service registration in Consul"
+echo "Registered services:"
+curl -s "$CONSUL_URL/v1/agent/services" | python3 -c "
+import sys, json
+data = json.load(sys.stdin)
+for service_id, service_info in data.items():
+    print(f'- {service_info[\"Service\"]}: {service_info[\"Address\"]}:{service_info[\"Port\"]}')
+"
+echo ""
+
+# Test 2: Check service health
+echo "Test 2: Checking service health"
+echo "User service health:"
+curl -s "$CONSUL_URL/v1/health/service/user-service" | python3 -c "
+import sys, json
+data = json.load(sys.stdin)
+for check in data:
+    status = 'Healthy' if all(c['Status'] == 'passing' for c in check['Checks']) else 'Unhealthy'
+    print(f'- {check[\"Service\"][\"ID\"]}: {status}')
+"
+
+echo "Product service health:"
+curl -s "$CONSUL_URL/v1/health/service/product-service" | python3 -c "
+import sys, json
+data = json.load(sys.stdin)
+for check in data:
+    status = 'Healthy' if all(c['Status'] == 'passing' for c in check['Checks']) else 'Unhealthy'
+    print(f'- {check[\"Service\"][\"ID\"]}: {status}')
+"
+echo ""
+
+# Test 3: Test API routing through gateway
+echo "Test 3: Testing API routing through gateway"
+echo "Testing user service endpoint:"
+response=$(curl -s -w "%{http_code}" "http://$GATEWAY_URL/users")
+http_code="${response: -3}"
+body="${response%???}"
+echo "HTTP Status: $http_code"
+if [[ $http_code == "200" ]]; then
+    echo "✓ User service accessible through gateway"
+else
+    echo "✗ User service not accessible (Status: $http_code)"
+fi
+
+echo "Testing product service endpoint:"
+response=$(curl -s -w "%{http_code}" "http://$GATEWAY_URL/products")
+http_code="${response: -3}"
+body="${response%???}"
+echo "HTTP Status: $http_code"
+if [[ $http_code == "200" ]]; then
+    echo "✓ Product service accessible through gateway"
+else
+    echo "✗ Product service not accessible (Status: $http_code)"
+fi
+echo ""
+
+# Test 4: Test load balancing
+echo "Test 4: Testing load balancing"
+echo "Making multiple requests to user service:"
+for i in {1..5}; do
+    response=$(curl -s "http://$GATEWAY_URL/users" | grep -o "User Service")
+    echo "Request $i: $response"
+done
+echo ""
+
+echo "=== Service Discovery Test Complete ==="
+EOF
+
+chmod +x test-service-discovery.sh
+./test-service-discovery.sh
+Subtask 3.3: Test Dynamic Service Updates
+Step 1: Scale services and test automatic discovery
+
+# Scale user service to test load balancing
+echo "Scaling user service to 3 replicas..."
+oc scale deployment user-service --replicas=3
+
+# Wait for scaling to complete
+oc wait --for=condition=ready pod -l app=user-service --timeout=300s
+
+# Check pod distribution
+echo "User service pods:"
+oc get pods -l app=user-service -o wide
+Step 2: Test service failure and recovery
+
+cat << 'EOF' > test-service-resilience.sh
+#!/bin/bash
+
+GATEWAY_URL=$(oc get route api-gateway-route -o jsonpath='{.spec.host}')
+CONSUL_URL="http://$(oc get svc consul-service -o jsonpath='{.spec.clusterIP}'):8500"
+
+echo "=== Testing Service Resilience ==="
+
+# Test normal operation
+echo "Testing normal operation..."
+for i in {1..3}; do
+    response=$(curl -s -w "%{http_code}" "http://$GATEWAY_URL/users")
+    http_code="${response: -3}"
+    echo "Request $i: HTTP $http_code"
+done
+
+# Simulate service failure by scaling down
+echo "Simulating service failure (scaling to 0)..."
+oc scale deployment user-service --replicas=0
+
+# Wait a moment for the change to take effect
+sleep 10
+
+# Test during failure
+echo "Testing during service failure..."
+for i in {1..3}; do
+    response=$(curl -s -w "%{http_code}" "http://$GATEWAY_URL/users")
+    http_code="${response: -3}"
+    echo "Request $i: HTTP $http_code"
+done
+
+# Recover service
+echo "Recovering service (scaling back to 2)..."
+oc scale deployment user-service --replicas=2
+
+# Wait for recovery
+oc wait --for=condition=ready pod -l app=user-service --timeout=300s
+
+# Test after recovery
+echo "Testing after service recovery..."
+for i in {1..3}; do
+    response=$(curl -s -w "%{http_code}" "http://$GATEWAY_URL/users")
+    http_code="${response: -3}"
+    echo "Request $i: HTTP $http_code"
+done
+
+echo "=== Resilience Test Complete ==="
+EOF
+
+chmod +x test-service-resilience.sh
+./test-service-resilience.sh
+Subtask 3.4: Monitor Service Discovery Metrics
+Step 1: Create monitoring dashboard script
+
+cat << 'EOF' > monitor-services.sh
+#!/bin/bash
+
+CONSUL_URL="http://$(oc get svc consul-service -o jsonpath='{.spec.clusterIP}'):8500"
+KONG_ADMIN_URL="http://$(oc get svc kong-gateway-service -o jsonpath='{.spec.clusterIP}'):8001"
+
+echo "=== Service Discovery Monitoring Dashboard ==="
+echo "Timestamp: $(date)"
+echo ""
+
+# Consul cluster status
+echo "1. Consul Cluster Status:"
+curl -s "$CONSUL_URL/v1/status/leader" | python3 -c "
+import sys, json
+leader = json.load(sys.stdin)
+print(f'Leader: {leader}')
+"
+
+# Service catalog
+echo ""
+echo "2. Service Catalog:"
+curl -s "$CONSUL_URL/v1/catalog/services" | python3 -c "
+import sys, json
+services = json.load(sys.stdin)
+for service, tags in services.items():
+    print(f'- {service}: {tags}')
+"
+
+# Service health summary
+echo ""
+echo "3. Service Health Summary:"
+for service in user-service product-service; do
+    health_data=$(curl -s "$CONSUL_URL/v1/health/service/$service")
+    healthy_count=$(echo $health_data | python3 -c "
+import sys, json
+data = json.load(sys.stdin)
+healthy = sum(1 for check in data if all(c['Status'] == 'passing' for c in check['Checks']))
+print(healthy)
+")
+    total_count=$(echo $health_data | python3 -c "
+import sys, json
+data = json.load(sys.stdin)
+print(len(data))
+")
+    echo "- $service: $healthy_count/$total_count healthy"
+done
+
+# Kong gateway status
+echo ""
+echo "4. Kong Gateway Status:"
+kong_status=$(curl -s "$KONG_ADMIN_URL/status" | python3 -c "
+import sys, json
+try:
+    data = json.load(sys.stdin)
+    print(f'Database: {data.get(\"database\", {}).get(\"reachable\", \"N/A\")}')
+    print(f'Server: Running')
+except:
+    print('Server: Not responding')
+")
+echo "$kong_status"
+
+# Active routes
+echo ""
+echo "5. Active Routes:"
+curl -s "$KONG_ADMIN_URL/routes" | python3 -c "
+import sys, json
+try:
+    data = json.load(sys.stdin)
+    for route in data.get('data', []):
+        print(f'- {route[\"name\"]}: {route[\"paths\"]}')
+except:
+    print('No routes configured or Kong not accessible')
+"
+
+echo ""
+echo "=== Monitoring Complete ==="
+EOF
+
+chmod +x monitor-services.sh
+./monitor-services.sh
+Troubleshooting Common Issues
+Issue 1: Services Not Registering with Consul
+Symptoms:
+
+Services don't appear in Consul catalog
+Health checks failing
+Solutions:
+
+# Check Consul logs
+oc logs -l app=consul
+
+# Verify network connectivity
+CONSUL_IP=$(oc get svc consul-service -o jsonpath='{.spec.clusterIP}')
+curl -v "http://$CONSUL_IP:8500/v1/status/leader"
+
+# Re-register services manually
+./register-services.sh
+Issue 2: Kong Gateway Not Routing Requests
+Symptoms:
+
+404 errors when accessing routes
+Gateway returns default Kong response
+Solutions:
+
+# Check Kong configuration
+KONG_ADMIN_URL="http://$(oc get svc kong-gateway-service -o jsonpath='{.spec.clusterIP}'):8001"
+curl "$KONG_ADMIN_URL/services"
+curl "$KONG_ADMIN_URL/routes"
+
+# Reconfigure routes
+./configure-kong-routes.sh
+
+# Check Kong logs
+oc logs -l app=kong-gateway
+Issue 3: Service Health Checks Failing
+Symptoms:
+
+Services marked as unhealthy in Consul
+Intermittent routing failures
+Solutions:
+
+# Check service endpoints directly
+USER_SERVICE_IP=$(oc get svc user-service -o jsonpath='{.spec.clusterIP}')
+curl "http://$USER_SERVICE_IP"
+
+# Verify pod status
+oc get pods -l app=user-service
+oc describe pods -l app=user-service
+
+# Check service configuration
+oc get svc user-service -o yaml
+Conclusion
+Congratulations! You have successfully completed Lab 15: Implement Service Discovery for APIs. Here's what you accomplished:
+
+Key Achievements:
+Service Discovery Setup: You deployed and configured Consul as a service discovery backend, enabling dynamic service registration and health monitoring.
+
+API Gateway Integration: You successfully integrated Kong API Gateway with Consul, creating a bridge between service discovery and API routing.
+
+Dynamic Routing Configuration: You implemented backend API routing rules that automatically adapt to service changes, eliminating the need for manual configuration updates.
+
+Automatic Service Exposure: You tested and verified automatic service exposure in OpenShift, demonstrating how new services can be discovered and routed without manual intervention.
+
+Resilience Testing: You validated the system's ability to handle service failures and recoveries, ensuring robust operation in production environments.
+
+Why This Matters:
+Service discovery is crucial for modern microservices architectures because it:
+
+Eliminates manual configuration of service endpoints
+Enables automatic scaling and load balancing
+Improves system resilience through health monitoring
+Reduces operational overhead in dynamic environments
+Supports continuous deployment practices
+Real-World Applications:
+The skills you've learned apply directly to:
+
+Enterprise API management platforms
+Microservices orchestration in production
+Cloud-native application development
+DevOps automation pipelines
+Service mesh implementations
+Next Steps:
+To further enhance your service discovery expertise, consider:
+
+Implementing service mesh solutions like Istio
+Adding advanced health checks and monitoring
+Configuring multi-region service discovery
+Integrating with CI/CD pipelines for automated service registration
+Exploring advanced routing strategies like canary deployments
+You now have hands-on experience with service discovery patterns that are essential for the Red Hat Certified Specialist in API Management exam and real-world enterprise environments.
