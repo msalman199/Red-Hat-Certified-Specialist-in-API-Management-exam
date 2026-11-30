@@ -1,0 +1,51 @@
+{
+  "products": [
+    {
+      "name": "Product Management API",
+      "description": "Comprehensive product management system",
+      "versions": [
+        {
+          "version": "1.0",
+          "status": "deprecated",
+          "deprecationDate": "2024-12-31",
+          "endpoints": [
+            {
+              "path": "/api/v1/products",
+              "methods": ["GET"],
+              "description": "List all products (basic format)"
+            },
+            {
+              "path": "/api/v1/products/{id}",
+              "methods": ["GET"],
+              "description": "Get product by ID (basic format)"
+            }
+          ],
+          "rateLimits": {
+            "requests": 100,
+            "window": "hour"
+          }
+        },
+        {
+          "version": "2.0",
+          "status": "current",
+          "endpoints": [
+            {
+              "path": "/api/v2/products",
+              "methods": ["GET"],
+              "description": "List all products with enhanced metadata and pagination"
+            },
+            {
+              "path": "/api/v2/products/{id}",
+              "methods": ["GET"],
+              "description": "Get product by ID with enhanced details"
+            }
+          ],
+          "rateLimits": {
+            "requests": 1000,
+            "window": "hour"
+          }
+        }
+      ]
+    }
+  ]
+}

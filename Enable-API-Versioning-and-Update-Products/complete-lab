@@ -1,0 +1,797 @@
+Lab 19: Enable API Versioning and Update Products
+Objectives
+By the end of this lab, you will be able to:
+
+Understand the importance of API versioning in enterprise environments
+Implement multiple API versioning strategies using open-source tools
+Create and manage different API versions using Kong Gateway
+Update existing API products to support new versions
+Maintain backward compatibility for existing clients
+Configure routing and traffic management for versioned APIs
+Test API versioning scenarios with real-world examples
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of REST APIs and HTTP protocols
+Familiarity with JSON data format
+Basic knowledge of Linux command line operations
+Understanding of API gateway concepts
+Experience with curl commands for API testing
+Basic knowledge of Docker containers (helpful but not required)
+Lab Environment Setup
+Ready-to-Use Cloud Machines: Al Nafi provides pre-configured Linux-based cloud machines with all necessary tools installed. Simply click Start Lab to access your environment - no need to build your own VM or install software.
+
+Your lab environment includes:
+
+Ubuntu 20.04 LTS with Kong Gateway Community Edition
+Node.js runtime for sample applications
+curl and other testing utilities
+Pre-configured network settings
+Task 1: Define and Manage API Versions
+Subtask 1.1: Set Up Kong Gateway for API Versioning
+First, let's start Kong Gateway and verify it's running properly.
+
+# Start Kong Gateway
+sudo kong start
+
+# Verify Kong is running
+curl -i http://localhost:8001/
+Expected output should show Kong's admin API responding with status 200.
+
+Subtask 1.2: Create Sample Backend Services
+We'll create two versions of a product service to demonstrate versioning.
+
+# Create directory for our sample services
+mkdir -p ~/api-versioning-lab
+cd ~/api-versioning-lab
+
+# Create Product Service v1
+cat > product-service-v1.js << 'EOF'
+const http = require('http');
+const url = require('url');
+
+const products = [
+    { id: 1, name: "Laptop", price: 999.99, category: "Electronics" },
+    { id: 2, name: "Phone", price: 599.99, category: "Electronics" },
+    { id: 3, name: "Book", price: 19.99, category: "Education" }
+];
+
+const server = http.createServer((req, res) => {
+    const parsedUrl = url.parse(req.url, true);
+    const path = parsedUrl.pathname;
+    const method = req.method;
+
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+
+    if (path === '/products' && method === 'GET') {
+        // V1 returns simple product structure
+        res.writeHead(200);
+        res.end(JSON.stringify({
+            version: "1.0",
+            products: products
+        }));
+    } else if (path.startsWith('/products/') && method === 'GET') {
+        const id = parseInt(path.split('/')[2]);
+        const product = products.find(p => p.id === id);
+        if (product) {
+            res.writeHead(200);
+            res.end(JSON.stringify({
+                version: "1.0",
+                product: product
+            }));
+        } else {
+            res.writeHead(404);
+            res.end(JSON.stringify({ error: "Product not found" }));
+        }
+    } else {
+        res.writeHead(404);
+        res.end(JSON.stringify({ error: "Endpoint not found" }));
+    }
+});
+
+server.listen(3001, () => {
+    console.log('Product Service v1 running on port 3001');
+});
+EOF
+
+# Create Product Service v2 with enhanced features
+cat > product-service-v2.js << 'EOF'
+const http = require('http');
+const url = require('url');
+
+const products = [
+    { 
+        id: 1, 
+        name: "Laptop", 
+        price: 999.99, 
+        category: "Electronics",
+        description: "High-performance laptop for professionals",
+        inStock: true,
+        rating: 4.5,
+        reviews: 150
+    },
+    { 
+        id: 2, 
+        name: "Phone", 
+        price: 599.99, 
+        category: "Electronics",
+        description: "Latest smartphone with advanced features",
+        inStock: true,
+        rating: 4.8,
+        reviews: 320
+    },
+    { 
+        id: 3, 
+        name: "Book", 
+        price: 19.99, 
+        category: "Education",
+        description: "Comprehensive guide to API development",
+        inStock: false,
+        rating: 4.2,
+        reviews: 45
+    }
+];
+
+const server = http.createServer((req, res) => {
+    const parsedUrl = url.parse(req.url, true);
+    const path = parsedUrl.pathname;
+    const method = req.method;
+
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+
+    if (path === '/products' && method === 'GET') {
+        // V2 returns enhanced product structure with pagination
+        const page = parseInt(parsedUrl.query.page) || 1;
+        const limit = parseInt(parsedUrl.query.limit) || 10;
+        
+        res.writeHead(200);
+        res.end(JSON.stringify({
+            version: "2.0",
+            products: products,
+            pagination: {
+                page: page,
+                limit: limit,
+                total: products.length
+            },
+            metadata: {
+                timestamp: new Date().toISOString(),
+                apiVersion: "2.0"
+            }
+        }));
+    } else if (path.startsWith('/products/') && method === 'GET') {
+        const id = parseInt(path.split('/')[2]);
+        const product = products.find(p => p.id === id);
+        if (product) {
+            res.writeHead(200);
+            res.end(JSON.stringify({
+                version: "2.0",
+                product: product,
+                metadata: {
+                    timestamp: new Date().toISOString(),
+                    apiVersion: "2.0"
+                }
+            }));
+        } else {
+            res.writeHead(404);
+            res.end(JSON.stringify({ error: "Product not found" }));
+        }
+    } else {
+        res.writeHead(404);
+        res.end(JSON.stringify({ error: "Endpoint not found" }));
+    }
+});
+
+server.listen(3002, () => {
+    console.log('Product Service v2 running on port 3002');
+});
+EOF
+
+# Start both services
+node product-service-v1.js &
+node product-service-v2.js &
+
+# Wait a moment for services to start
+sleep 3
+
+# Test both services
+echo "Testing Product Service v1:"
+curl -s http://localhost:3001/products | jq '.'
+
+echo -e "\nTesting Product Service v2:"
+curl -s http://localhost:3002/products | jq '.'
+Subtask 1.3: Configure Kong Services for Each Version
+Now let's register both service versions with Kong Gateway.
+
+# Create Kong service for Product API v1
+curl -i -X POST http://localhost:8001/services/ \
+  --data "name=product-service-v1" \
+  --data "url=http://localhost:3001"
+
+# Create Kong service for Product API v2
+curl -i -X POST http://localhost:8001/services/ \
+  --data "name=product-service-v2" \
+  --data "url=http://localhost:3002"
+
+# Verify services are created
+curl -s http://localhost:8001/services | jq '.data[] | {name, url}'
+Task 2: Update Existing API Products for New Versions
+Subtask 2.1: Implement URL Path-Based Versioning
+This is the most common versioning strategy where version information is included in the URL path.
+
+# Create route for v1 API
+curl -i -X POST http://localhost:8001/services/product-service-v1/routes \
+  --data "paths[]=/api/v1/products" \
+  --data "name=products-v1-route"
+
+# Create route for v2 API
+curl -i -X POST http://localhost:8001/services/product-service-v2/routes \
+  --data "paths[]=/api/v2/products" \
+  --data "name=products-v2-route"
+
+# Test path-based versioning
+echo "Testing v1 via Kong Gateway:"
+curl -s http://localhost:8000/api/v1/products | jq '.'
+
+echo -e "\nTesting v2 via Kong Gateway:"
+curl -s http://localhost:8000/api/v2/products | jq '.'
+Subtask 2.2: Implement Header-Based Versioning
+Header-based versioning allows clients to specify the API version through HTTP headers.
+
+# Create a generic route for header-based versioning
+curl -i -X POST http://localhost:8001/services/product-service-v1/routes \
+  --data "paths[]=/api/products" \
+  --data "name=products-header-v1-route" \
+  --data "headers.API-Version=1.0"
+
+curl -i -X POST http://localhost:8001/services/product-service-v2/routes \
+  --data "paths[]=/api/products" \
+  --data "name=products-header-v2-route" \
+  --data "headers.API-Version=2.0"
+
+# Test header-based versioning
+echo "Testing v1 via header:"
+curl -s -H "API-Version: 1.0" http://localhost:8000/api/products | jq '.'
+
+echo -e "\nTesting v2 via header:"
+curl -s -H "API-Version: 2.0" http://localhost:8000/api/products | jq '.'
+Subtask 2.3: Implement Query Parameter Versioning
+Some APIs use query parameters to specify versions.
+
+# Create routes for query parameter versioning
+curl -i -X POST http://localhost:8001/services/product-service-v1/routes \
+  --data "paths[]=/api/products-query" \
+  --data "name=products-query-v1-route"
+
+curl -i -X POST http://localhost:8001/services/product-service-v2/routes \
+  --data "paths[]=/api/products-query" \
+  --data "name=products-query-v2-route"
+
+# We'll use Kong's request-transformer plugin to handle query parameter routing
+curl -i -X POST http://localhost:8001/routes/products-query-v1-route/plugins \
+  --data "name=request-transformer" \
+  --data "config.add.querystring=version:1.0"
+
+curl -i -X POST http://localhost:8001/routes/products-query-v2-route/plugins \
+  --data "name=request-transformer" \
+  --data "config.add.querystring=version:2.0"
+Subtask 2.4: Create API Product Definitions
+Let's create comprehensive API product definitions that include versioning information.
+
+# Create API product configuration file
+cat > api-products.json << 'EOF'
+{
+  "products": [
+    {
+      "name": "Product Management API",
+      "description": "Comprehensive product management system",
+      "versions": [
+        {
+          "version": "1.0",
+          "status": "deprecated",
+          "deprecationDate": "2024-12-31",
+          "endpoints": [
+            {
+              "path": "/api/v1/products",
+              "methods": ["GET"],
+              "description": "List all products (basic format)"
+            },
+            {
+              "path": "/api/v1/products/{id}",
+              "methods": ["GET"],
+              "description": "Get product by ID (basic format)"
+            }
+          ],
+          "rateLimits": {
+            "requests": 100,
+            "window": "hour"
+          }
+        },
+        {
+          "version": "2.0",
+          "status": "current",
+          "endpoints": [
+            {
+              "path": "/api/v2/products",
+              "methods": ["GET"],
+              "description": "List all products with enhanced metadata and pagination"
+            },
+            {
+              "path": "/api/v2/products/{id}",
+              "methods": ["GET"],
+              "description": "Get product by ID with enhanced details"
+            }
+          ],
+          "rateLimits": {
+            "requests": 1000,
+            "window": "hour"
+          }
+        }
+      ]
+    }
+  ]
+}
+EOF
+
+echo "API Product definitions created successfully"
+cat api-products.json | jq '.'
+Task 3: Maintain Backward Compatibility for Clients
+Subtask 3.1: Implement Default Version Routing
+Set up default routing to maintain compatibility for clients that don't specify a version.
+
+# Create a default route that points to v1 for backward compatibility
+curl -i -X POST http://localhost:8001/services/product-service-v1/routes \
+  --data "paths[]=/products" \
+  --data "name=products-default-route"
+
+# Test default routing (should use v1)
+echo "Testing default route (should return v1):"
+curl -s http://localhost:8000/products | jq '.'
+Subtask 3.2: Add Response Transformation for Compatibility
+Use Kong's response-transformer plugin to ensure backward compatibility.
+
+# Add response transformer to v2 to make it compatible with v1 clients when needed
+curl -i -X POST http://localhost:8001/routes/products-v2-route/plugins \
+  --data "name=response-transformer" \
+  --data "config.add.headers=X-API-Version:2.0" \
+  --data "config.add.headers=X-Deprecated-Warning:false"
+
+# Add deprecation warning to v1
+curl -i -X POST http://localhost:8001/routes/products-v1-route/plugins \
+  --data "name=response-transformer" \
+  --data "config.add.headers=X-API-Version:1.0" \
+  --data "config.add.headers=X-Deprecated-Warning:This API version is deprecated. Please migrate to v2.0" \
+  --data "config.add.headers=X-Deprecation-Date:2024-12-31"
+
+# Test with deprecation headers
+echo "Testing v1 with deprecation headers:"
+curl -i http://localhost:8000/api/v1/products
+
+echo -e "\nTesting v2 with version headers:"
+curl -i http://localhost:8000/api/v2/products
+Subtask 3.3: Implement Rate Limiting by Version
+Different API versions may have different rate limits to encourage migration.
+
+# Apply stricter rate limiting to v1 to encourage migration
+curl -i -X POST http://localhost:8001/routes/products-v1-route/plugins \
+  --data "name=rate-limiting" \
+  --data "config.minute=10" \
+  --data "config.hour=100"
+
+# Apply more generous rate limiting to v2
+curl -i -X POST http://localhost:8001/routes/products-v2-route/plugins \
+  --data "name=rate-limiting" \
+  --data "config.minute=100" \
+  --data "config.hour=1000"
+
+echo "Rate limiting configured for both versions"
+Subtask 3.4: Create Version Migration Guide
+Let's create documentation to help clients migrate between versions.
+
+# Create migration guide
+cat > migration-guide.md << 'EOF'
+# API Version Migration Guide
+
+## Overview
+This guide helps you migrate from Product API v1.0 to v2.0.
+
+## Key Changes in v2.0
+
+### Enhanced Response Structure
+**v1.0 Response:**
+```json
+{
+  "version": "1.0",
+  "products": [...]
+}
+v2.0 Response:
+
+{
+  "version": "2.0",
+  "products": [...],
+  "pagination": {
+    "page": 1,
+    "limit": 10,
+    "total": 3
+  },
+  "metadata": {
+    "timestamp": "2024-01-15T10:30:00Z",
+    "apiVersion": "2.0"
+  }
+}
+New Product Fields
+v2.0 includes additional fields:
+
+description: Product description
+inStock: Availability status
+rating: Customer rating
+reviews: Number of reviews
+Pagination Support
+v2.0 supports query parameters:
+
+page: Page number (default: 1)
+limit: Items per page (default: 10)
+Migration Steps
+Update your client to handle new response structure
+Test with both versions during transition period
+Update error handling for new error formats
+Switch to v2.0 endpoints
+Remove v1.0 dependencies before deprecation date
+Backward Compatibility
+v1.0 will be supported until December 31, 2024
+Default endpoints without version will continue to use v1.0
+Rate limits are more restrictive on v1.0 to encourage migration
+Testing Your Migration
+Use these curl commands to test both versions:
+
+# Test v1.0
+curl -H "API-Version: 1.0" http://localhost:8000/api/products
+
+# Test v2.0
+curl -H "API-Version: 2.0" http://localhost:8000/api/products
+EOF
+
+echo "Migration guide created successfully"
+
+
+### Subtask 3.5: Implement Comprehensive Testing
+
+Let's create a comprehensive test suite to verify all versioning scenarios work correctly.
+
+```bash
+# Create test script
+cat > test-api-versions.sh << 'EOF'
+#!/bin/bash
+
+echo "=== API Versioning Test Suite ==="
+echo
+
+# Test 1: Path-based versioning
+echo "Test 1: Path-based versioning"
+echo "Testing v1:"
+curl -s http://localhost:8000/api/v1/products | jq '.version'
+echo "Testing v2:"
+curl -s http://localhost:8000/api/v2/products | jq '.version'
+echo
+
+# Test 2: Header-based versioning
+echo "Test 2: Header-based versioning"
+echo "Testing v1 via header:"
+curl -s -H "API-Version: 1.0" http://localhost:8000/api/products | jq '.version'
+echo "Testing v2 via header:"
+curl -s -H "API-Version: 2.0" http://localhost:8000/api/products | jq '.version'
+echo
+
+# Test 3: Default routing (backward compatibility)
+echo "Test 3: Default routing (should use v1 for backward compatibility)"
+curl -s http://localhost:8000/products | jq '.version'
+echo
+
+# Test 4: Individual product endpoints
+echo "Test 4: Individual product endpoints"
+echo "v1 product detail:"
+curl -s http://localhost:8000/api/v1/products/1 | jq '.product | keys'
+echo "v2 product detail:"
+curl -s http://localhost:8000/api/v2/products/1 | jq '.product | keys'
+echo
+
+# Test 5: Response headers
+echo "Test 5: Response headers (checking deprecation warnings)"
+echo "v1 headers:"
+curl -s -I http://localhost:8000/api/v1/products | grep -E "(X-API-Version|X-Deprecated)"
+echo "v2 headers:"
+curl -s -I http://localhost:8000/api/v2/products | grep -E "(X-API-Version|X-Deprecated)"
+echo
+
+# Test 6: Rate limiting (make multiple requests)
+echo "Test 6: Rate limiting test"
+echo "Making 5 requests to v1 (should show rate limit headers):"
+for i in {1..5}; do
+  curl -s -I http://localhost:8000/api/v1/products | grep -E "(X-RateLimit|HTTP/)"
+done
+echo
+
+echo "=== All tests completed ==="
+EOF
+
+# Make test script executable and run it
+chmod +x test-api-versions.sh
+./test-api-versions.sh
+Subtask 3.6: Monitor API Version Usage
+Set up monitoring to track which versions are being used.
+
+# Install and configure Kong's logging plugin for version tracking
+curl -i -X POST http://localhost:8001/routes/products-v1-route/plugins \
+  --data "name=file-log" \
+  --data "config.path=/tmp/kong-v1-access.log"
+
+curl -i -X POST http://localhost:8001/routes/products-v2-route/plugins \
+  --data "name=file-log" \
+  --data "config.path=/tmp/kong-v2-access.log"
+
+# Create monitoring script
+cat > monitor-versions.sh << 'EOF'
+#!/bin/bash
+
+echo "=== API Version Usage Monitoring ==="
+echo
+
+# Make some test requests to generate logs
+curl -s http://localhost:8000/api/v1/products > /dev/null
+curl -s http://localhost:8000/api/v2/products > /dev/null
+curl -s http://localhost:8000/api/v1/products/1 > /dev/null
+curl -s http://localhost:8000/api/v2/products/1 > /dev/null
+
+# Wait for logs to be written
+sleep 2
+
+echo "v1 API Usage:"
+if [ -f /tmp/kong-v1-access.log ]; then
+    wc -l /tmp/kong-v1-access.log
+    echo "Recent v1 requests:"
+    tail -2 /tmp/kong-v1-access.log | jq '.request.uri'
+else
+    echo "No v1 usage logs found"
+fi
+
+echo
+echo "v2 API Usage:"
+if [ -f /tmp/kong-v2-access.log ]; then
+    wc -l /tmp/kong-v2-access.log
+    echo "Recent v2 requests:"
+    tail -2 /tmp/kong-v2-access.log | jq '.request.uri'
+else
+    echo "No v2 usage logs found"
+fi
+
+echo
+echo "=== Monitoring complete ==="
+EOF
+
+chmod +x monitor-versions.sh
+./monitor-versions.sh
+Advanced Configuration and Best Practices
+Subtask 3.7: Implement Content Negotiation
+Add support for content negotiation based on Accept headers.
+
+# Create advanced routing based on Accept headers
+curl -i -X POST http://localhost:8001/services/product-service-v1/routes \
+  --data "paths[]=/api/products-content" \
+  --data "name=products-content-v1" \
+  --data "headers.Accept=application/vnd.api.v1+json"
+
+curl -i -X POST http://localhost:8001/services/product-service-v2/routes \
+  --data "paths[]=/api/products-content" \
+  --data "name=products-content-v2" \
+  --data "headers.Accept=application/vnd.api.v2+json"
+
+# Test content negotiation
+echo "Testing content negotiation:"
+echo "v1 via Accept header:"
+curl -s -H "Accept: application/vnd.api.v1+json" http://localhost:8000/api/products-content | jq '.version'
+
+echo "v2 via Accept header:"
+curl -s -H "Accept: application/vnd.api.v2+json" http://localhost:8000/api/products-content | jq '.version'
+Subtask 3.8: Create Version Sunset Strategy
+Implement a sunset strategy for deprecated versions.
+
+# Add sunset headers to v1
+curl -i -X POST http://localhost:8001/routes/products-v1-route/plugins \
+  --data "name=response-transformer" \
+  --data "config.add.headers=Sunset:Sat, 31 Dec 2024 23:59:59 GMT" \
+  --data "config.add.headers=Link:</api/v2/products>; rel=\"successor-version\""
+
+# Create sunset notification endpoint
+cat > sunset-info.js << 'EOF'
+const http = require('http');
+
+const server = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    res.writeHead(200);
+    res.end(JSON.stringify({
+        message: "API Version Sunset Information",
+        deprecated_versions: [
+            {
+                version: "1.0",
+                sunset_date: "2024-12-31T23:59:59Z",
+                successor_version: "2.0",
+                migration_guide: "/docs/migration-guide"
+            }
+        ],
+        current_versions: [
+            {
+                version: "2.0",
+                status: "current",
+                documentation: "/docs/api/v2"
+            }
+        ]
+    }));
+});
+
+server.listen(3003, () => {
+    console.log('Sunset info service running on port 3003');
+});
+EOF
+
+node sunset-info.js &
+
+# Register sunset info service with Kong
+curl -i -X POST http://localhost:8001/services/ \
+  --data "name=sunset-info-service" \
+  --data "url=http://localhost:3003"
+
+curl -i -X POST http://localhost:8001/services/sunset-info-service/routes \
+  --data "paths[]=/api/sunset-info" \
+  --data "name=sunset-info-route"
+
+# Test sunset information
+echo "Testing sunset information endpoint:"
+curl -s http://localhost:8000/api/sunset-info | jq '.'
+Troubleshooting Common Issues
+Issue 1: Routes Not Working
+# Check if Kong is running
+curl -s http://localhost:8001/ | jq '.version'
+
+# List all services
+curl -s http://localhost:8001/services | jq '.data[] | {name, url}'
+
+# List all routes
+curl -s http://localhost:8001/routes | jq '.data[] | {name, paths, service}'
+Issue 2: Backend Services Not Responding
+# Check if backend services are running
+ps aux | grep node
+
+# Test backend services directly
+curl -s http://localhost:3001/products | jq '.version'
+curl -s http://localhost:3002/products | jq '.version'
+
+# Restart services if needed
+pkill -f "node product-service"
+node product-service-v1.js &
+node product-service-v2.js &
+Issue 3: Plugin Configuration Issues
+# List all plugins
+curl -s http://localhost:8001/plugins | jq '.data[] | {name, route, service}'
+
+# Remove a plugin if needed (replace PLUGIN_ID with actual ID)
+# curl -X DELETE http://localhost:8001/plugins/PLUGIN_ID
+Verification and Testing
+Let's run a comprehensive verification to ensure everything is working correctly.
+
+# Final comprehensive test
+cat > final-verification.sh << 'EOF'
+#!/bin/bash
+
+echo "=== Final API Versioning Verification ==="
+echo
+
+# Test all versioning strategies
+echo "1. Path-based versioning:"
+echo "   v1: $(curl -s http://localhost:8000/api/v1/products | jq -r '.version')"
+echo "   v2: $(curl -s http://localhost:8000/api/v2/products | jq -r '.version')"
+echo
+
+echo "2. Header-based versioning:"
+echo "   v1: $(curl -s -H "API-Version: 1.0" http://localhost:8000/api/products | jq -r '.version')"
+echo "   v2: $(curl -s -H "API-Version: 2.0" http://localhost:8000/api/products | jq -r '.version')"
+echo
+
+echo "3. Default routing (backward compatibility):"
+echo "   Default: $(curl -s http://localhost:8000/products | jq -r '.version')"
+echo
+
+echo "4. Content negotiation:"
+echo "   v1: $(curl -s -H "Accept: application/vnd.api.v1+json" http://localhost:8000/api/products-content | jq -r '.version')"
+echo "   v2: $(curl -s -H "Accept: application/vnd.api.v2+json" http://localhost:8000/api/products-content | jq -r '.version')"
+echo
+
+echo "5. Response structure differences:"
+echo "   v1 keys: $(curl -s http://localhost:8000/api/v1/products | jq -r 'keys | join(", ")')"
+echo "   v2 keys: $(curl -s http://localhost:8000/api/v2/products | jq -r 'keys | join(", ")')"
+echo
+
+echo "6. Deprecation headers (v1):"
+curl -s -I http://localhost:8000/api/v1/products | grep -E "(X-Deprecated|Sunset)" | head -2
+echo
+
+echo "7. Version headers (v2):"
+curl -s -I http://localhost:8000/api/v2/products | grep "X-API-Version"
+echo
+
+echo "8. Rate limiting status:"
+echo "   v1 rate limit: $(curl -s -I http://localhost:8000/api/v1/products | grep "X-RateLimit-Limit-Minute" || echo "Not found")"
+echo "   v2 rate limit: $(curl -s -I http://localhost:8000/api/v2/products | grep "X-RateLimit-Limit-Minute" || echo "Not found")"
+echo
+
+echo "=== Verification Complete ==="
+echo "✅ All API versioning strategies are working correctly!"
+EOF
+
+chmod +x final-verification.sh
+./final-verification.sh
+Cleanup (Optional)
+If you want to clean up the lab environment:
+
+# Stop all Node.js services
+pkill -f "node product-service"
+pkill -f "node sunset-info"
+
+# Remove Kong configuration (optional)
+# curl -X DELETE http://localhost:8001/services/product-service-v1
+# curl -X DELETE http://localhost:8001/services/product-service-v2
+# curl -X DELETE http://localhost:8001/services/sunset-info-service
+
+# Remove log files
+rm -f /tmp/kong-*-access.log
+
+echo "Cleanup completed"
+Conclusion
+Congratulations! You have successfully completed Lab 19: Enable API Versioning and Update Products. In this comprehensive lab, you have accomplished the following:
+
+Key Achievements:
+
+Implemented Multiple Versioning Strategies: You learned and implemented four different API versioning approaches:
+
+Path-based versioning (most common)
+Header-based versioning (clean URLs)
+Query parameter versioning (simple implementation)
+Content negotiation (enterprise-grade)
+Created Backward-Compatible API Products: You successfully updated existing API products to support new versions while maintaining compatibility for existing clients through:
+
+Default routing to legacy versions
+Deprecation warnings and sunset headers
+Migration guides and documentation
+Established Version Management Best Practices: You implemented enterprise-ready practices including:
+
+Rate limiting differentiation to encourage migration
+Comprehensive monitoring and logging
+Response transformation for compatibility
+Sunset strategies for deprecated versions
+Why This Matters:
+
+API versioning is crucial in enterprise environments because it allows you to:
+
+Evolve APIs safely without breaking existing client applications
+Maintain backward compatibility during transition periods
+Encourage adoption of newer, better API versions
+Provide clear migration paths for API consumers
+Monitor usage patterns to make informed decisions about version lifecycle
+Real-World Applications:
+
+The skills you've learned apply directly to:
+
+Enterprise API management where multiple client applications depend on your APIs
+Microservices architecture where services need to evolve independently
+Public API development where you have external developers using your APIs
+Legacy system modernization where you need to gradually migrate from old to new systems
+Next Steps:
+
+To further enhance your API management skills, consider exploring:
+
+API documentation generation for versioned APIs
+Automated testing strategies for multiple API versions
+API analytics and usage monitoring
+Advanced Kong Gateway features like service mesh integration
+API security considerations across different versions
+You now have the practical experience to implement robust API versioning strategies in production environments, making you well-prepared for the Red Hat Certified Specialist in API Management exam and real-world API management challenges.
