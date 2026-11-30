@@ -1,0 +1,617 @@
+Lab 17: Implement Service Integration with API Gateway
+Objectives
+By the end of this lab, you will be able to:
+
+Configure routing to backend APIs using an open-source API gateway
+Implement custom service policies including traffic shaping and logging
+Test routing to internal APIs and validate service integration
+Understand API gateway architecture and service mesh concepts
+Apply rate limiting and request/response transformation policies
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of REST APIs and HTTP protocols
+Familiarity with Linux command line operations
+Knowledge of JSON and YAML configuration formats
+Understanding of containerization concepts (Docker)
+Basic networking knowledge (ports, routing, load balancing)
+Lab Environment Setup
+Ready-to-Use Cloud Machines: Al Nafi provides Linux-based cloud machines for this lab. Simply click Start Lab to access your pre-configured environment. No need to build your own VM or install additional software.
+
+Your lab environment includes:
+
+Ubuntu 20.04 LTS with Docker and Docker Compose pre-installed
+Kong API Gateway (open-source version)
+Sample backend services
+curl and other testing tools
+Task 1: Configure Routing to Backend APIs
+Subtask 1.1: Start the API Gateway and Backend Services
+First, let's set up our lab environment with Kong API Gateway and sample backend services.
+
+Create the lab directory structure:
+mkdir -p ~/api-gateway-lab
+cd ~/api-gateway-lab
+Create a Docker Compose file for our services:
+cat > docker-compose.yml << 'EOF'
+version: '3.8'
+
+services:
+  kong-database:
+    image: postgres:13
+    environment:
+      POSTGRES_USER: kong
+      POSTGRES_PASSWORD: kongpass
+      POSTGRES_DB: kong
+    volumes:
+      - kong_data:/var/lib/postgresql/data
+    networks:
+      - kong-net
+
+  kong-migrations:
+    image: kong:3.4
+    command: kong migrations bootstrap
+    depends_on:
+      - kong-database
+    environment:
+      KONG_DATABASE: postgres
+      KONG_PG_HOST: kong-database
+      KONG_PG_USER: kong
+      KONG_PG_PASSWORD: kongpass
+      KONG_PG_DATABASE: kong
+    networks:
+      - kong-net
+
+  kong:
+    image: kong:3.4
+    depends_on:
+      - kong-database
+      - kong-migrations
+    environment:
+      KONG_DATABASE: postgres
+      KONG_PG_HOST: kong-database
+      KONG_PG_USER: kong
+      KONG_PG_PASSWORD: kongpass
+      KONG_PG_DATABASE: kong
+      KONG_PROXY_ACCESS_LOG: /dev/stdout
+      KONG_ADMIN_ACCESS_LOG: /dev/stdout
+      KONG_PROXY_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_LISTEN: 0.0.0.0:8001
+      KONG_ADMIN_GUI_URL: http://localhost:8002
+    ports:
+      - "8000:8000"
+      - "8443:8443"
+      - "8001:8001"
+      - "8444:8444"
+      - "8002:8002"
+    networks:
+      - kong-net
+
+  user-service:
+    image: httpd:2.4
+    ports:
+      - "8080:80"
+    volumes:
+      - ./user-service:/usr/local/apache2/htdocs/
+    networks:
+      - kong-net
+
+  order-service:
+    image: httpd:2.4
+    ports:
+      - "8081:80"
+    volumes:
+      - ./order-service:/usr/local/apache2/htdocs/
+    networks:
+      - kong-net
+
+  product-service:
+    image: httpd:2.4
+    ports:
+      - "8082:80"
+    volumes:
+      - ./product-service:/usr/local/apache2/htdocs/
+    networks:
+      - kong-net
+
+volumes:
+  kong_data:
+
+networks:
+  kong-net:
+    driver: bridge
+EOF
+Create mock backend services:
+# Create user service
+mkdir -p user-service
+cat > user-service/index.html << 'EOF'
+{
+  "service": "user-service",
+  "version": "1.0.0",
+  "message": "User service is running",
+  "timestamp": "2024-01-01T00:00:00Z"
+}
+EOF
+
+cat > user-service/users.json << 'EOF'
+{
+  "users": [
+    {"id": 1, "name": "John Doe", "email": "john@example.com"},
+    {"id": 2, "name": "Jane Smith", "email": "jane@example.com"}
+  ]
+}
+EOF
+
+# Create order service
+mkdir -p order-service
+cat > order-service/index.html << 'EOF'
+{
+  "service": "order-service",
+  "version": "1.0.0",
+  "message": "Order service is running",
+  "timestamp": "2024-01-01T00:00:00Z"
+}
+EOF
+
+cat > order-service/orders.json << 'EOF'
+{
+  "orders": [
+    {"id": 1001, "user_id": 1, "product": "Laptop", "amount": 999.99},
+    {"id": 1002, "user_id": 2, "product": "Phone", "amount": 599.99}
+  ]
+}
+EOF
+
+# Create product service
+mkdir -p product-service
+cat > product-service/index.html << 'EOF'
+{
+  "service": "product-service",
+  "version": "1.0.0",
+  "message": "Product service is running",
+  "timestamp": "2024-01-01T00:00:00Z"
+}
+EOF
+
+cat > product-service/products.json << 'EOF'
+{
+  "products": [
+    {"id": 101, "name": "Laptop", "price": 999.99, "category": "Electronics"},
+    {"id": 102, "name": "Phone", "price": 599.99, "category": "Electronics"}
+  ]
+}
+EOF
+Start all services:
+docker-compose up -d
+Wait for services to be ready and verify they're running:
+# Wait for Kong to be ready
+sleep 30
+
+# Check service status
+docker-compose ps
+
+# Test backend services directly
+curl http://localhost:8080/
+curl http://localhost:8081/
+curl http://localhost:8082/
+Subtask 1.2: Configure Services and Routes in Kong
+Now we'll configure Kong to route requests to our backend services.
+
+Create a service for the user service:
+curl -i -X POST http://localhost:8001/services/ \
+  --data "name=user-service" \
+  --data "url=http://user-service:80"
+Create a route for the user service:
+curl -i -X POST http://localhost:8001/services/user-service/routes \
+  --data "hosts[]=api.example.com" \
+  --data "paths[]=/users" \
+  --data "strip_path=true"
+Create a service for the order service:
+curl -i -X POST http://localhost:8001/services/ \
+  --data "name=order-service" \
+  --data "url=http://order-service:80"
+Create a route for the order service:
+curl -i -X POST http://localhost:8001/services/order-service/routes \
+  --data "hosts[]=api.example.com" \
+  --data "paths[]=/orders" \
+  --data "strip_path=true"
+Create a service for the product service:
+curl -i -X POST http://localhost:8001/services/ \
+  --data "name=product-service" \
+  --data "url=http://product-service:80"
+Create a route for the product service:
+curl -i -X POST http://localhost:8001/services/product-service/routes \
+  --data "hosts[]=api.example.com" \
+  --data "paths[]=/products" \
+  --data "strip_path=true"
+Subtask 1.3: Test Basic Routing
+Test routing to each service:
+# Test user service
+curl -H "Host: api.example.com" http://localhost:8000/users/
+
+# Test order service
+curl -H "Host: api.example.com" http://localhost:8000/orders/
+
+# Test product service
+curl -H "Host: api.example.com" http://localhost:8000/products/
+Test specific endpoints:
+# Test user data
+curl -H "Host: api.example.com" http://localhost:8000/users/users.json
+
+# Test order data
+curl -H "Host: api.example.com" http://localhost:8000/orders/orders.json
+
+# Test product data
+curl -H "Host: api.example.com" http://localhost:8000/products/products.json
+Task 2: Implement Custom Service Policies
+Subtask 2.1: Implement Rate Limiting (Traffic Shaping)
+Rate limiting helps protect your backend services from being overwhelmed by too many requests.
+
+Add rate limiting to the user service:
+curl -X POST http://localhost:8001/services/user-service/plugins \
+  --data "name=rate-limiting" \
+  --data "config.minute=10" \
+  --data "config.hour=100" \
+  --data "config.policy=local"
+Add rate limiting to the order service with different limits:
+curl -X POST http://localhost:8001/services/order-service/plugins \
+  --data "name=rate-limiting" \
+  --data "config.minute=5" \
+  --data "config.hour=50" \
+  --data "config.policy=local"
+Test rate limiting:
+# Create a script to test rate limiting
+cat > test_rate_limit.sh << 'EOF'
+#!/bin/bash
+echo "Testing rate limiting on user service..."
+for i in {1..15}; do
+  echo "Request $i:"
+  curl -s -H "Host: api.example.com" http://localhost:8000/users/ | head -1
+  sleep 1
+done
+EOF
+
+chmod +x test_rate_limit.sh
+./test_rate_limit.sh
+Subtask 2.2: Implement Request/Response Logging
+Logging helps monitor API usage and troubleshoot issues.
+
+Enable file logging plugin for all services:
+curl -X POST http://localhost:8001/plugins/ \
+  --data "name=file-log" \
+  --data "config.path=/tmp/kong.log"
+Add HTTP logging for detailed request/response tracking:
+# Create a simple log server first
+cat > log_server.py << 'EOF'
+#!/usr/bin/env python3
+from http.server import HTTPServer, BaseHTTPRequestHandler
+import json
+import datetime
+
+class LogHandler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        content_length = int(self.headers['Content-Length'])
+        post_data = self.rfile.read(content_length)
+        
+        try:
+            log_data = json.loads(post_data.decode('utf-8'))
+            timestamp = datetime.datetime.now().isoformat()
+            print(f"[{timestamp}] API Request Log:")
+            print(f"  Method: {log_data.get('request', {}).get('method', 'N/A')}")
+            print(f"  URL: {log_data.get('request', {}).get('url', 'N/A')}")
+            print(f"  Status: {log_data.get('response', {}).get('status', 'N/A')}")
+            print(f"  Client IP: {log_data.get('client_ip', 'N/A')}")
+            print("---")
+        except:
+            print(f"[{datetime.datetime.now().isoformat()}] Received log data")
+        
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'OK')
+
+if __name__ == '__main__':
+    server = HTTPServer(('0.0.0.0', 9000), LogHandler)
+    print("Log server running on port 9000...")
+    server.serve_forever()
+EOF
+
+# Start the log server in background
+python3 log_server.py &
+LOG_SERVER_PID=$!
+sleep 2
+Configure HTTP logging plugin:
+curl -X POST http://localhost:8001/services/user-service/plugins \
+  --data "name=http-log" \
+  --data "config.http_endpoint=http://host.docker.internal:9000"
+Subtask 2.3: Implement Request Transformation
+Request transformation allows you to modify requests before they reach backend services.
+
+Add request transformer to add custom headers:
+curl -X POST http://localhost:8001/services/product-service/plugins \
+  --data "name=request-transformer" \
+  --data "config.add.headers=X-API-Version:v1,X-Request-ID:12345"
+Add response transformer to modify responses:
+curl -X POST http://localhost:8001/services/product-service/plugins \
+  --data "name=response-transformer" \
+  --data "config.add.headers=X-Powered-By:Kong-Gateway,X-Response-Time:fast"
+Test transformations:
+# Test request transformation (check backend logs)
+curl -v -H "Host: api.example.com" http://localhost:8000/products/
+
+# Check response headers
+curl -I -H "Host: api.example.com" http://localhost:8000/products/
+Subtask 2.4: Implement Authentication
+Add basic authentication to secure your APIs.
+
+Enable key authentication for order service:
+curl -X POST http://localhost:8001/services/order-service/plugins \
+  --data "name=key-auth"
+Create a consumer:
+curl -X POST http://localhost:8001/consumers/ \
+  --data "username=testuser"
+Create an API key for the consumer:
+curl -X POST http://localhost:8001/consumers/testuser/key-auth \
+  --data "key=my-secret-api-key"
+Test authentication:
+# This should fail (401 Unauthorized)
+curl -H "Host: api.example.com" http://localhost:8000/orders/
+
+# This should succeed
+curl -H "Host: api.example.com" -H "apikey: my-secret-api-key" http://localhost:8000/orders/
+Task 3: Test Routing to Internal APIs
+Subtask 3.1: Create Advanced Routing Scenarios
+Let's create more complex routing scenarios to test our API gateway thoroughly.
+
+Create version-based routing:
+# Create v2 user service
+mkdir -p user-service-v2
+cat > user-service-v2/index.html << 'EOF'
+{
+  "service": "user-service",
+  "version": "2.0.0",
+  "message": "User service v2 is running with enhanced features",
+  "timestamp": "2024-01-01T00:00:00Z",
+  "features": ["enhanced-search", "user-preferences", "social-login"]
+}
+EOF
+
+# Add v2 service to docker-compose
+cat >> docker-compose.yml << 'EOF'
+
+  user-service-v2:
+    image: httpd:2.4
+    ports:
+      - "8083:80"
+    volumes:
+      - ./user-service-v2:/usr/local/apache2/htdocs/
+    networks:
+      - kong-net
+EOF
+
+# Restart to include new service
+docker-compose up -d user-service-v2
+Configure v2 service and route:
+# Create v2 service
+curl -i -X POST http://localhost:8001/services/ \
+  --data "name=user-service-v2" \
+  --data "url=http://user-service-v2:80"
+
+# Create route with version header
+curl -i -X POST http://localhost:8001/services/user-service-v2/routes \
+  --data "hosts[]=api.example.com" \
+  --data "paths[]=/users" \
+  --data "headers.version=v2" \
+  --data "strip_path=true"
+Test version-based routing:
+# Route to v1 (default)
+curl -H "Host: api.example.com" http://localhost:8000/users/
+
+# Route to v2
+curl -H "Host: api.example.com" -H "version: v2" http://localhost:8000/users/
+Subtask 3.2: Implement Load Balancing
+Configure load balancing between multiple instances of the same service.
+
+Create an upstream for load balancing:
+curl -X POST http://localhost:8001/upstreams \
+  --data "name=user-service-upstream" \
+  --data "algorithm=round-robin"
+Add targets to the upstream:
+# Add original user service
+curl -X POST http://localhost:8001/upstreams/user-service-upstream/targets \
+  --data "target=user-service:80" \
+  --data "weight=100"
+
+# Add v2 user service
+curl -X POST http://localhost:8001/upstreams/user-service-upstream/targets \
+  --data "target=user-service-v2:80" \
+  --data "weight=50"
+Update user service to use upstream:
+curl -X PATCH http://localhost:8001/services/user-service \
+  --data "url=http://user-service-upstream"
+Test load balancing:
+# Create a test script
+cat > test_load_balancing.sh << 'EOF'
+#!/bin/bash
+echo "Testing load balancing..."
+for i in {1..10}; do
+  echo "Request $i:"
+  curl -s -H "Host: api.example.com" http://localhost:8000/users/ | grep -o '"version":"[^"]*"'
+  sleep 1
+done
+EOF
+
+chmod +x test_load_balancing.sh
+./test_load_balancing.sh
+Subtask 3.3: Implement Health Checks and Circuit Breaker
+Add health checking and circuit breaker functionality.
+
+Configure health checks for the upstream:
+curl -X POST http://localhost:8001/upstreams/user-service-upstream/health \
+  --data "type=http" \
+  --data "http_path=/" \
+  --data "interval=10" \
+  --data "timeout=5" \
+  --data "successes=2" \
+  --data "failures=3"
+Check upstream health status:
+curl http://localhost:8001/upstreams/user-service-upstream/health
+Create a comprehensive test script:
+cat > comprehensive_test.sh << 'EOF'
+#!/bin/bash
+
+echo "=== Comprehensive API Gateway Test ==="
+echo
+
+echo "1. Testing basic routing..."
+echo "User Service:"
+curl -s -H "Host: api.example.com" http://localhost:8000/users/ | jq .
+echo
+
+echo "Order Service (with auth):"
+curl -s -H "Host: api.example.com" -H "apikey: my-secret-api-key" http://localhost:8000/orders/ | jq .
+echo
+
+echo "Product Service (with transformations):"
+curl -s -H "Host: api.example.com" http://localhost:8000/products/ | jq .
+echo
+
+echo "2. Testing version routing..."
+echo "V1 User Service:"
+curl -s -H "Host: api.example.com" http://localhost:8000/users/ | jq .version
+echo "V2 User Service:"
+curl -s -H "Host: api.example.com" -H "version: v2" http://localhost:8000/users/ | jq .version
+echo
+
+echo "3. Testing rate limiting..."
+echo "Making 3 rapid requests to user service:"
+for i in {1..3}; do
+  response=$(curl -s -w "%{http_code}" -H "Host: api.example.com" http://localhost:8000/users/)
+  echo "Request $i: HTTP Status ${response: -3}"
+done
+echo
+
+echo "4. Testing authentication..."
+echo "Without API key (should fail):"
+curl -s -w "%{http_code}" -H "Host: api.example.com" http://localhost:8000/orders/ | tail -c 3
+echo
+echo "With API key (should succeed):"
+curl -s -w "%{http_code}" -H "Host: api.example.com" -H "apikey: my-secret-api-key" http://localhost:8000/orders/ | tail -c 3
+echo
+
+echo "=== Test Complete ==="
+EOF
+
+chmod +x comprehensive_test.sh
+./comprehensive_test.sh
+Subtask 3.4: Monitor and Analyze API Gateway Performance
+Check Kong's status and configuration:
+# Check Kong status
+curl http://localhost:8001/status
+
+# List all services
+curl http://localhost:8001/services | jq .
+
+# List all routes
+curl http://localhost:8001/routes | jq .
+
+# List all plugins
+curl http://localhost:8001/plugins | jq .
+View logs and metrics:
+# Check Kong container logs
+docker-compose logs kong
+
+# Check file logs (if configured)
+docker exec $(docker-compose ps -q kong) cat /tmp/kong.log 2>/dev/null || echo "No file logs found"
+
+# Check upstream health
+curl http://localhost:8001/upstreams/user-service-upstream/health | jq .
+Create a monitoring script:
+cat > monitor_gateway.sh << 'EOF'
+#!/bin/bash
+
+echo "=== API Gateway Monitoring Dashboard ==="
+echo
+
+echo "Kong Status:"
+curl -s http://localhost:8001/status | jq .
+echo
+
+echo "Active Services:"
+curl -s http://localhost:8001/services | jq '.data[] | {name: .name, url: .host}'
+echo
+
+echo "Active Routes:"
+curl -s http://localhost:8001/routes | jq '.data[] | {service: .service.name, paths: .paths, hosts: .hosts}'
+echo
+
+echo "Active Plugins:"
+curl -s http://localhost:8001/plugins | jq '.data[] | {name: .name, service: .service.name}'
+echo
+
+echo "Upstream Health:"
+curl -s http://localhost:8001/upstreams/user-service-upstream/health 2>/dev/null | jq . || echo "No upstream health data available"
+echo
+
+echo "=== End Dashboard ==="
+EOF
+
+chmod +x monitor_gateway.sh
+./monitor_gateway.sh
+Troubleshooting Tips
+Common Issues and Solutions
+Services not responding:
+
+Check if Docker containers are running: docker-compose ps
+Verify network connectivity: docker network ls
+Check container logs: docker-compose logs [service-name]
+Kong configuration issues:
+
+Verify Kong is running: curl http://localhost:8001/status
+Check service configuration: curl http://localhost:8001/services
+Validate route configuration: curl http://localhost:8001/routes
+Rate limiting not working:
+
+Ensure the plugin is properly configured
+Check if requests are coming from the same IP
+Verify the time window settings
+Authentication failures:
+
+Confirm the API key is correctly created
+Check if the key-auth plugin is enabled on the correct service
+Verify the header name (default is 'apikey')
+Load balancing issues:
+
+Check upstream configuration: curl http://localhost:8001/upstreams
+Verify targets are healthy: curl http://localhost:8001/upstreams/[upstream-name]/health
+Ensure services are accessible from Kong container
+Cleanup
+When you're finished with the lab, clean up the resources:
+
+# Stop the log server
+kill $LOG_SERVER_PID 2>/dev/null
+
+# Stop and remove all containers
+docker-compose down -v
+
+# Remove lab files
+cd ~
+rm -rf api-gateway-lab
+Conclusion
+In this lab, you have successfully:
+
+Configured API Gateway Routing: Set up Kong API Gateway to route requests to multiple backend services based on paths and headers
+Implemented Traffic Management: Applied rate limiting policies to protect backend services from overload
+Added Security Policies: Implemented API key authentication to secure sensitive endpoints
+Created Request/Response Transformation: Modified requests and responses using Kong plugins
+Set up Load Balancing: Configured upstream services with health checks and load balancing algorithms
+Implemented Monitoring: Added logging and monitoring capabilities to track API usage and performance
+Why This Matters: API gateways are crucial components in modern microservices architectures. They provide a single entry point for client applications, handle cross-cutting concerns like authentication and rate limiting, and enable service discovery and load balancing. The skills you've learned in this lab are directly applicable to real-world scenarios where you need to manage multiple backend services, ensure security, and maintain high availability.
+
+Key Takeaways:
+
+API gateways centralize common functionality like authentication, logging, and rate limiting
+Proper routing configuration enables flexible service architecture
+Load balancing and health checks ensure high availability
+Monitoring and logging are essential for troubleshooting and performance optimization
+Open-source solutions like Kong provide enterprise-grade features without licensing costs
+This knowledge prepares you for the Red Hat Certified Specialist in API Management exam and real-world API management scenarios in enterprise environments.

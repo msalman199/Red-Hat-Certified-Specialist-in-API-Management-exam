@@ -1,0 +1,6 @@
+{
+  "orders": [
+    {"id": 1001, "user_id": 1, "product": "Laptop", "amount": 999.99},
+    {"id": 1002, "user_id": 2, "product": "Phone", "amount": 599.99}
+  ]
+}
